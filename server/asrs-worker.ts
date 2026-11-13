@@ -8,12 +8,16 @@ import {
   asrsEngineVersion,
   buildAsrsModel,
   simulationDates,
-  validateSpeed,
   safeSum,
   type AsrsModel,
   type SimulationOrder,
 } from "../shared/asrs.js";
 import { scaledQuantity } from "../shared/inventory.js";
+import {
+  WorkflowConflict,
+  type TaskCommand,
+  type ReceiptCommand,
+} from "../shared/asrs-workflow.js";
 import { canonicalJson } from "./database.js";
 import type { Row } from "../shared/model.js";
 
@@ -81,6 +85,28 @@ export class AsrsService {
       dates: config.selection?.dates,
       months: config.selection?.months,
     };
+    const executionMode = config.execution_mode ?? "simulated";
+    if (!["simulated", "external"].includes(executionMode))
+      throw new Error("Choose simulated or external execution");
+    if (
+      config.supply_stock !== undefined &&
+      (!config.supply_stock ||
+        typeof config.supply_stock !== "object" ||
+        Array.isArray(config.supply_stock))
+    )
+      throw new Error("Supply stock must be a SKU-to-decimal-quantity object");
+    const supplyStock =
+      config.supply_stock === undefined
+        ? undefined
+        : Object.fromEntries(
+            Object.entries(config.supply_stock).map(([sku, value]) => {
+              if (!sku || sku.length > 120 || typeof value !== "string")
+                throw new Error(
+                  "Supply stock requires SKU keys and decimal quantity strings",
+                );
+              return [sku, scaledQuantity(value)];
+            }),
+          );
     return this.database.create({
       name: String(config.name || "ASRS simulation").slice(0, 120),
       warehouse_id: String(config.warehouse_id || ""),
@@ -88,6 +114,8 @@ export class AsrsService {
       source_url: config.source_url,
       selection,
       settings,
+      execution_mode: executionMode,
+      supply_stock: supplyStock,
     });
   }
   async prepare(id: string, source: Row) {
@@ -127,6 +155,7 @@ export class AsrsService {
       let after = 0,
         count = 0,
         quantityTotal = 0;
+      const sampleSupply: Record<string, number> = Object.create(null);
       while (true) {
         controller.signal.throwIfAborted();
         const page = await warehouseRead(
@@ -169,6 +198,11 @@ export class AsrsService {
           };
           if (!row.sku)
             throw new Error(`Source row ${line.source_row} has no SKU`);
+          if (quantity > 0)
+            sampleSupply[row.sku] = safeSum(
+              sampleSupply[row.sku] ?? 0,
+              quantity,
+            );
           rows.push(row);
           digest.update(canonicalJson(row) + "\n");
         }
@@ -205,6 +239,26 @@ export class AsrsService {
         warehouse_name: release.warehouse.name,
         time_zone: release.warehouse.time_zone,
         wall_seconds: 0,
+        supply_origin:
+          config.supply_stock === undefined
+            ? "Generated sample supply from selected positive demand"
+            : "Configured opening supply",
+        workflow: {
+          run_id: id,
+          execution_mode: config.execution_mode,
+          supply_stock: Object.fromEntries(
+            [
+              ...new Set([
+                ...model.loads.map((l) => l.sku),
+                ...Object.keys(sampleSupply),
+                ...Object.keys(config.supply_stock ?? {}),
+              ]),
+            ].map((sku) => [
+              sku,
+              (config.supply_stock ?? sampleSupply)[sku] ?? 0,
+            ]),
+          ),
+        },
       });
       this.database.transaction(() => {
         this.database.init(id, release, model);
@@ -215,6 +269,8 @@ export class AsrsService {
           config.settings,
           (day) => this.database.orders(id, day),
           this.database.sink(id),
+          undefined,
+          config.workflow,
         );
         this.database.save(
           id,
@@ -273,26 +329,12 @@ export class AsrsService {
   private loop = () => {
     if (!this.engine || !this.active) return;
     const engine = this.engine,
-      settings = engine.settings,
-      began = performance.now();
-    let target =
-      settings.speed === "max"
-        ? Infinity
-        : this.anchorSim + ((began - this.anchorWall) / 1000) * settings.speed;
+      began = performance.now(),
+      target = this.anchorSim + (began - this.anchorWall) / 1000;
     let changed = false;
     try {
       this.database.transaction(() => {
         while (!engine.finished && performance.now() - began < 80) {
-          if (
-            settings.skip_idle &&
-            engine.idle &&
-            Number.isFinite(engine.nextTime) &&
-            engine.nextTime > target
-          ) {
-            target = engine.nextTime;
-            this.anchorSim = target;
-            this.anchorWall = performance.now();
-          }
           if (engine.nextTime > target) break;
           engine.step();
           changed = true;
@@ -304,6 +346,7 @@ export class AsrsService {
           !engine.finished
         )
           engine.advanceClock(target);
+        if (changed) engine.refreshActions();
         if (
           changed ||
           performance.now() - this.lastSave >= 500 ||
@@ -326,11 +369,9 @@ export class AsrsService {
         this.active = "";
         return;
       }
-      this.timer = setTimeout(
-        this.loop,
-        settings.speed === "max" || engine.nextTime <= target ? 0 : 15,
-      );
+      this.timer = setTimeout(this.loop, engine.nextTime <= target ? 0 : 15);
     } catch (e) {
+      this.restore();
       this.database.status(
         this.active,
         "failed",
@@ -347,7 +388,7 @@ export class AsrsService {
       this.database.status(id, "stopped", "Preparation stopped");
       return this.database.run(id);
     }
-    if (!["resume", "pause", "stop", "speed"].includes(command.action))
+    if (!["resume", "pause", "stop"].includes(command.action))
       throw new Error("Unknown simulation control");
     if (!["ready", "paused", "running"].includes(run.status))
       throw new Error("This run is finished or unavailable; prepare a new run");
@@ -364,6 +405,13 @@ export class AsrsService {
         throw new Error(
           "This run uses a different simulation engine version; prepare a new run to use this engine",
         );
+      // Older checkpoints keep their stock and event time, but resume at 1×.
+      config.settings = asrsSettings({
+        ...config.settings,
+        speed: 1,
+        skip_idle: false,
+      });
+      this.database.config(id, config);
       this.config = config;
       this.active = id;
       this.wallBefore = config.wall_seconds || 0;
@@ -375,29 +423,20 @@ export class AsrsService {
         (day) => this.database.orders(id, day),
         this.database.sink(id),
         JSON.parse(r.checkpoint_json),
+        config.workflow,
       );
       this.anchorSim = this.engine.now;
       this.database.status(id, "running", "Simulation running");
       this.timer = setTimeout(this.loop, 0);
-    } else if (command.action === "speed") {
-      const speed = validateSpeed(command.speed),
-        skipIdle = command.skip_idle;
-      if (skipIdle !== undefined && typeof skipIdle !== "boolean")
-        throw new Error("Skip idle must be true or false");
-      run.config.settings.speed = speed;
-      if (skipIdle !== undefined) run.config.settings.skip_idle = skipIdle;
-      this.database.config(id, run.config);
-      if (id === this.active && this.engine) {
-        this.engine.settings.speed = speed;
-        if (skipIdle !== undefined) this.engine.settings.skip_idle = skipIdle;
-        this.config = run.config;
-        this.anchorSim = this.engine.now;
-        this.anchorWall = performance.now();
-      }
     } else {
       if (id === this.active && this.engine) {
         clearTimeout(this.timer);
-        this.database.transaction(() => this.persist());
+        try {
+          this.database.transaction(() => this.persist());
+        } catch (error) {
+          this.restore();
+          throw error;
+        }
         this.engine = null;
         this.active = "";
       }
@@ -410,6 +449,101 @@ export class AsrsService {
       );
     }
     return this.run(id);
+  }
+  private restore() {
+    if (!this.active) return;
+    const saved = this.database.required(this.active, true);
+    this.config = JSON.parse(saved.config_json);
+    this.engine = new AsrsEngine(
+      JSON.parse(saved.model_json),
+      this.config.dates,
+      this.config.settings,
+      (date) => this.database.orders(this.active, date),
+      this.database.sink(this.active),
+      JSON.parse(saved.checkpoint_json),
+      this.config.workflow,
+    );
+  }
+  snapshot(id: string): Row {
+    return this.database.transaction(() => ({
+      ...this.database.run(id),
+      stock: this.database.stock(id, {}),
+      supply: this.database.supply(id),
+      tasks: this.database.tasks(id).rows,
+      device_actions: this.database.actions(id),
+      event_sequence: this.database.eventCursor(id),
+    }));
+  }
+  tasks(id: string, query: Row = {}) {
+    return this.database.tasks(id, query);
+  }
+  station(id: string, station: string) {
+    const model = this.model(id).model;
+    if (!model.cranes.some((c: Row) => c.workstation === station))
+      throw Object.assign(new Error("Station not found"), { status: 404 });
+    return this.database.station(id, station);
+  }
+  supply(id: string, query: Row = {}) {
+    return this.database.supply(id, query);
+  }
+  deviceWork() {
+    if (!this.engine || this.config.execution_mode !== "simulated") return null;
+    return {
+      run_id: this.active,
+      now: this.engine.now,
+      actions: this.engine
+        .actions()
+        .filter((a) => a.ready_at <= this.engine!.now),
+    };
+  }
+  actionAttempt(id: string, request: string, error: string) {
+    this.database.actionAttempt(id, request, error);
+  }
+  command(id: string, task: string, route: string, value: Row, actor: string) {
+    if (
+      typeof value.request_id !== "string" ||
+      !value.request_id.trim() ||
+      value.request_id.length > 240 ||
+      typeof value.reason !== "string" ||
+      !value.reason.trim() ||
+      value.reason.length > 500
+    )
+      throw new Error("A request_id and reason are required");
+    const hash = createHash("sha256")
+      .update(canonicalJson({ task, route, body: value }))
+      .digest("hex");
+    const previous = this.database.confirmation(id, value.request_id);
+    if (previous) {
+      if (previous.request_hash !== hash)
+        throw new WorkflowConflict(
+          "Request ID already used with a different body",
+        );
+      return JSON.parse(previous.result_json);
+    }
+    if (id !== this.active || !this.engine || !this.engine.workflow)
+      throw new WorkflowConflict(
+        "The confirmation run must be running; resume it first",
+      );
+    try {
+      return this.database.transaction(() => {
+        const result =
+          route === "receipts"
+            ? this.engine!.receipt(value as ReceiptCommand, actor)
+            : this.engine!.command(
+                task,
+                { ...value, command: route } as TaskCommand,
+                actor,
+              );
+        this.engine!.refreshActions();
+        result.event_sequence = this.engine!.snapshot().event_sequence;
+        this.persist();
+        this.database.confirmed(id, value.request_id, hash, result, actor);
+        return result;
+      });
+    } catch (error) {
+      this.restore();
+      throw error;
+    }
   }
   run(id: string) {
     const run = this.database.run(id);
@@ -427,7 +561,9 @@ export class AsrsService {
     };
   }
   page(id: string, kind: string, query: Row) {
-    return this.database.page(id, kind, query);
+    return kind === "tasks"
+      ? this.database.tasks(id, query)
+      : this.database.page(id, kind, query);
   }
   stock(id: string, query: Row) {
     return this.database.stock(id, query);
@@ -449,6 +585,13 @@ if (parentPort) {
     try {
       const allowed = [
         "list",
+        "snapshot",
+        "tasks",
+        "station",
+        "supply",
+        "command",
+        "deviceWork",
+        "actionAttempt",
         "create",
         "prepare",
         "run",

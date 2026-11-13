@@ -51,6 +51,7 @@ export default function Layout3D({
   selected,
   onSelect,
   simulation,
+  compact = false,
 }: {
   project: Row;
   geometry: Row | null;
@@ -58,6 +59,7 @@ export default function Layout3D({
   selected: string;
   onSelect: (rack: string) => void;
   simulation?: Row;
+  compact?: boolean;
 }) {
   const host = useRef<HTMLDivElement>(null),
     actions = useRef<{
@@ -117,7 +119,9 @@ export default function Layout3D({
     canvas.setAttribute("role", "img");
     canvas.setAttribute(
       "aria-label",
-      "Interactive 3D warehouse layout. Drag to orbit, scroll to zoom, right-drag to pan. Arrow keys rotate, plus and minus zoom, Home resets. Select a rack with the labelled selector to inspect inventory.",
+      compact
+        ? "Live 3D warehouse simulation. Drag to orbit, scroll to zoom, right-drag to pan. Arrow keys rotate, plus and minus zoom, Home resets."
+        : "Interactive 3D warehouse layout. Drag to orbit, scroll to zoom, right-drag to pan. Arrow keys rotate, plus and minus zoom, Home resets. Select a rack with the labelled selector to inspect inventory.",
     );
     const scene = new THREE.Scene();
     scene.add(new THREE.HemisphereLight(0xffffff, 0x8191a5, 2.4));
@@ -319,17 +323,12 @@ export default function Layout3D({
           for (const mesh of Object.values(meshes)) scene.add(mesh);
           craneMeshes.set(c.id, meshes);
         }
-        const interpolate =
-          live.running &&
-          live.speed !== "max" &&
-          live.speed <= 100 &&
-          !reduced.matches;
+        const interpolate = live.running && !reduced.matches;
         const at =
           c.phase && interpolate
             ? Math.min(
                 c.phase.end,
-                live.now +
-                  ((performance.now() - live.received_at) / 1000) * live.speed,
+                live.now + (performance.now() - live.received_at) / 1000,
               )
             : live.now;
         const pos = c.phase
@@ -381,14 +380,7 @@ export default function Layout3D({
         updateSimulation();
         renderer.render(scene, camera);
         const live = simulationRef.current;
-        if (
-          live?.running &&
-          live.speed !== "max" &&
-          live.speed <= 100 &&
-          !reduced.matches &&
-          !document.hidden
-        )
-          invalidate();
+        if (live?.running && !reduced.matches && !document.hidden) invalidate();
       }
     };
     const invalidate = () => {
@@ -562,7 +554,7 @@ export default function Layout3D({
       renderer.forceContextLoss();
       canvas.remove();
     };
-  }, [model, view, geometry, project, colour, scope, onSelect]);
+  }, [model, view, geometry, project, colour, scope, onSelect, compact]);
   useEffect(() => {
     actions.current?.select(selected);
   }, [selected]);
@@ -579,27 +571,34 @@ export default function Layout3D({
   return (
     <div className="three-view">
       <div className="three-toolbar">
-        <label>
-          Colour by
-          <select value={colour} onChange={(e) => setColour(e.target.value)}>
-            <option value="abc">ABC class</option>
-            <option value="zones">Storage zone</option>
-          </select>
-        </label>
-        <label>
-          Visible levels
-          <select
-            value={level}
-            onChange={(e) => setLevel(Number(e.target.value))}
-          >
-            <option value={0}>All {model.levels} levels</option>
-            {Array.from({ length: model.levels }, (_, i) => (
-              <option key={i} value={i + 1}>
-                {i === 0 ? "Level 1" : `Levels 1–${i + 1}`}
-              </option>
-            ))}
-          </select>
-        </label>
+        {!compact && (
+          <>
+            <label>
+              Colour by
+              <select
+                value={colour}
+                onChange={(e) => setColour(e.target.value)}
+              >
+                <option value="abc">ABC class</option>
+                <option value="zones">Storage zone</option>
+              </select>
+            </label>
+            <label>
+              Visible levels
+              <select
+                value={level}
+                onChange={(e) => setLevel(Number(e.target.value))}
+              >
+                <option value={0}>All {model.levels} levels</option>
+                {Array.from({ length: model.levels }, (_, i) => (
+                  <option key={i} value={i + 1}>
+                    {i === 0 ? "Level 1" : `Levels 1–${i + 1}`}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </>
+        )}
         <fieldset
           disabled={!!failure}
           className="three-camera"
@@ -656,46 +655,48 @@ export default function Layout3D({
           </div>
         )}
       </div>
-      <div className="three-inspect">
-        <label>
-          Inspect rack
-          <select
-            value={
-              model.racks.some((r: Row) => r.id === selected) ? selected : ""
-            }
-            onChange={(e) => {
-              if (!e.target.value) setIsolate(false);
-              onSelect(e.target.value);
-            }}
+      {!compact && (
+        <div className="three-inspect">
+          <label>
+            Inspect rack
+            <select
+              value={
+                model.racks.some((r: Row) => r.id === selected) ? selected : ""
+              }
+              onChange={(e) => {
+                if (!e.target.value) setIsolate(false);
+                onSelect(e.target.value);
+              }}
+            >
+              <option value="">Choose a rack</option>
+              {[...model.racks]
+                .sort((a: Row, b: Row) => a.id.localeCompare(b.id))
+                .map((r: Row) => (
+                  <option key={r.id} value={r.id}>
+                    {r.id} · {r.zone}
+                  </option>
+                ))}
+            </select>
+          </label>
+          <button
+            className="button button-small"
+            disabled={!validSelection || !!failure}
+            onClick={() => actions.current?.command("focus")}
           >
-            <option value="">Choose a rack</option>
-            {[...model.racks]
-              .sort((a: Row, b: Row) => a.id.localeCompare(b.id))
-              .map((r: Row) => (
-                <option key={r.id} value={r.id}>
-                  {r.id} · {r.zone}
-                </option>
-              ))}
-          </select>
-        </label>
-        <button
-          className="button button-small"
-          disabled={!validSelection || !!failure}
-          onClick={() => actions.current?.command("focus")}
-        >
-          <Focus size={16} />
-          Focus rack
-        </button>
-        <label className="three-isolate">
-          <input
-            type="checkbox"
-            checked={isolate}
-            disabled={!isolate && !validSelection}
-            onChange={(e) => setIsolate(e.target.checked)}
-          />
-          Isolate rack
-        </label>
-      </div>
+            <Focus size={16} />
+            Focus rack
+          </button>
+          <label className="three-isolate">
+            <input
+              type="checkbox"
+              checked={isolate}
+              disabled={!isolate && !validSelection}
+              onChange={(e) => setIsolate(e.target.checked)}
+            />
+            Isolate rack
+          </label>
+        </div>
+      )}
       <div className="three-legend">
         {(colour === "abc"
           ? Object.entries(classes)
@@ -721,13 +722,20 @@ export default function Layout3D({
           {view.loads.length.toLocaleString()} allocations
         </span>
       </div>
-      <p className="three-help">
-        Drag to orbit · scroll to zoom · right-drag to pan. X/Y ground plane, Z
-        height. Blocks show allocated space, not individual item shapes. The
-        rack inspector includes loads on hidden levels.
-        {model.estimatedCells > 0 &&
-          " Shelf dimensions without explicit geometry are estimated from grid spacing and rack settings."}
-      </p>
+      {!compact && (
+        <p className="three-help">
+          Drag to orbit · scroll to zoom · right-drag to pan. X/Y ground plane,
+          Z height. Blocks show allocated space, not individual item shapes. The
+          rack inspector includes loads on hidden levels.
+          {model.estimatedCells > 0 &&
+            " Shelf dimensions without explicit geometry are estimated from grid spacing and rack settings."}
+        </p>
+      )}
+      {compact && model.estimatedCells > 0 && (
+        <p className="inline-warning">
+          Some shelf dimensions are estimated from the grid.
+        </p>
+      )}
       {model.unmappedUnits > 0 && (
         <p className="inline-warning">
           {model.unmappedUnits} occupied cells could not be mapped to 3D

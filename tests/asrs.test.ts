@@ -12,6 +12,7 @@ import {
   type SimulationOrder,
 } from "../shared/asrs.js";
 import { AsrsDatabase } from "../server/asrs-database.js";
+import { AsrsService } from "../server/asrs-worker.js";
 import { exactQuantity } from "../shared/inventory.js";
 import type { Row } from "../shared/model.js";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -76,7 +77,6 @@ function fixture(
       }),
   };
   const settings = asrsSettings({
-    speed: "max",
     replenishment_lead_seconds: 60,
   });
   const create = (checkpoint?: Row) =>
@@ -374,7 +374,7 @@ test("SKU movement ledger separates consumption, refills and returns with event-
       new AsrsEngine(
         m,
         ["2023-01-03"],
-        asrsSettings({ speed: "max", replenishment_lead_seconds: 1 }),
+        asrsSettings({ replenishment_lead_seconds: 1 }),
         (date) => db.orders(id, date),
         db.sink(id),
       ),
@@ -511,7 +511,7 @@ test("simulation task IDs stay stable from active pickup checkpoints to complete
     const e = new AsrsEngine(
       m,
       ["2023-01-03"],
-      asrsSettings({ speed: "max", replenishment_lead_seconds: 1 }),
+      asrsSettings({ replenishment_lead_seconds: 1 }),
       (d) => db.orders(id, d),
       {
         ...sink,
@@ -550,7 +550,11 @@ test("simulation task IDs stay stable from active pickup checkpoints to complete
   }
 });
 test("invalid engineering settings and unsupported physical layouts are rejected", () => {
-  assert.throws(() => asrsSettings({ speed: 0 }), /at least/);
+  assert.equal(asrsSettings().speed, 1);
+  assert.equal(asrsSettings().skip_idle, false);
+  for (const speed of [0, 2, 2500, "max", NaN, Infinity])
+    assert.throws(() => asrsSettings({ speed }), /real time at 1×/);
+  assert.throws(() => asrsSettings({ skip_idle: true }), /idle skipping/);
   assert.throws(
     () => asrsSettings({ axes: [{ speed: 0, acceleration: 1 }] }),
     /Configure/,
@@ -571,6 +575,48 @@ test("invalid engineering settings and unsupported physical layouts are rejected
       ),
     /Mini-load/,
   );
+});
+
+test("version-one databases migrate without rewriting legacy events, and old engine runs remain read-only", () => {
+  const folder = mkdtempSync(join(tmpdir(), "asrs-realtime-")),
+    path = join(folder, "asrs.sqlite"),
+    db = new AsrsDatabase(path),
+    dates = ["2023-01-03", "2023-01-05"],
+    config = {
+      dates,
+      settings: { ...asrsSettings(), speed: "max", skip_idle: true },
+      engine_version: "asrs_quantity/v1",
+      input_line_count: 2,
+      time_zone: "Asia/Kuala_Lumpur",
+    };
+  const id = db.create(config).id;
+  db.appendOrders(id, dates.map((date, i) => line(i + 2, 0, date)));
+  db.transaction(() => {
+    db.init(id, {}, model());
+    const engine = new AsrsEngine(model(), dates, asrsSettings(), (date) => db.orders(id, date), db.sink(id));
+    db.save(id, engine.checkpoint(), engine.snapshot());
+    db.status(id, "ready", "Legacy fixture");
+  });
+  const oldEvents = db.page(id, "events", {}).rows.map((r: Row) => ({ ...r, tote_revision: 0 }));
+  db.db.exec(`DROP TABLE station_tasks; DROP TABLE confirmations; DROP TABLE device_actions;`);
+  for (const [table, columns] of Object.entries({
+    loads: ["revision", "reserved_micro"], receiving: ["revision", "reserved_micro"],
+    events: ["actor", "request_id", "wall_time_utc", "task_revision", "tote_revision", "reserved_delta_micro", "instruction_json"],
+  })) for (const column of columns) db.db.exec(`ALTER TABLE ${table} DROP COLUMN ${column}`);
+  db.db.exec("PRAGMA user_version=1");
+  db.db.close();
+  const service = new AsrsService(path);
+  try {
+    assert.equal(service.snapshot(id).stock[0].quantity_micro, 10 * U);
+    assert.equal(service.run(id).status, "ready");
+    assert.throws(() => service.control(id, { action: "resume" }), /different simulation engine version/);
+    const after = service.page(id, "events", {}).rows;
+    assert.deepEqual(after, oldEvents);
+    assert.equal(service.run(id).state.now, 0);
+  } finally {
+    service.close();
+    rmSync(folder, { recursive: true, force: true });
+  }
 });
 
 test("mixed concurrent demand, returns and repeated compact recovery preserve the complete ledger", () => {

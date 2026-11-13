@@ -3335,3 +3335,341 @@ th[aria-sort="descending"] {
 @media (max-width: 600px) { .network-stage { height: 440px; } .network-toolbar > .inline-actions { flex-wrap: wrap; } }
 
 @media (min-width: 1101px) { .network-inspector { max-height: 590px; overflow: auto; } }
+
+/* The live monitor keeps records in the separate, optional run-data page. */
+.simulation-intro {
+  margin-bottom: 16px;
+}
+.simulation-intro .eyebrow {
+  display: none;
+}
+.simulation-intro h1 {
+  margin: 0;
+  font-size: 24px;
+}
+.simulation-intro p {
+  margin-top: 4px;
+}
+.asrs-monitor-page {
+  gap: 16px;
+  padding-bottom: 24px;
+}
+.asrs-monitor-toolbar,
+.asrs-monitor-actions,
+.asrs-data-selection,
+.asrs-setup-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.asrs-monitor-toolbar {
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.asrs-run-selector {
+  flex: 1 1 220px;
+  min-width: 0;
+  max-width: 360px;
+  margin: 0;
+}
+.asrs-run-selector select {
+  width: 100%;
+  min-width: 0;
+}
+.asrs-monitor-actions {
+  margin-left: auto;
+  gap: 8px;
+}
+.asrs-monitor-actions .button,
+.asrs-monitor-actions .icon-button {
+  min-height: 38px;
+}
+.asrs-live-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 280px;
+  gap: 16px;
+  align-items: start;
+}
+.asrs-live-stage {
+  min-width: 0;
+}
+.asrs-live-stage .panel {
+  padding: 16px;
+  margin: 0;
+}
+.asrs-live-stage .three-stage,
+.asrs-live-stage .three-loading {
+  height: clamp(340px, calc(100dvh - 320px), 680px);
+}
+.asrs-live-stage .three-camera {
+  margin-left: 0;
+}
+.asrs-live-stage .three-toolbar {
+  justify-content: flex-end;
+  padding-top: 0;
+}
+.asrs-live-stage .three-legend {
+  margin-bottom: 0;
+  font-size: 10px;
+}
+.asrs-progress-panel {
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  min-width: 0;
+}
+.asrs-progress-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.asrs-progress-heading h2 {
+  font-size: 15px;
+  margin: 0;
+}
+.asrs-progress-heading > span {
+  font-size: 11px;
+  color: var(--muted);
+}
+.asrs-overall-progress {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: baseline;
+  column-gap: 10px;
+  margin: 18px 0;
+}
+.asrs-overall-progress > strong {
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: -1px;
+}
+.asrs-overall-progress > span {
+  color: var(--muted);
+  font-size: 11px;
+}
+.asrs-overall-progress progress {
+  grid-column: 1 / -1;
+  margin-top: 8px;
+  height: 6px;
+}
+.asrs-run-facts {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  margin: 0 0 18px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--line);
+}
+.asrs-run-facts dt {
+  font-size: 11px;
+  color: var(--muted);
+}
+.asrs-run-facts dd {
+  margin: 2px 0 0;
+  font-size: 16px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.asrs-task-list {
+  display: grid;
+  gap: 10px;
+  max-height: clamp(210px, calc(100dvh - 450px), 560px);
+  overflow-y: auto;
+}
+.asrs-task-card {
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 11px;
+  min-width: 0;
+}
+.asrs-task-card.blocked {
+  border-color: var(--amber);
+}
+.asrs-task-card > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+}
+.asrs-task-card > div > span {
+  color: var(--muted);
+}
+.asrs-task-card p {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 11px;
+  margin: 7px 0 10px;
+  overflow-wrap: anywhere;
+}
+.asrs-task-card p > span {
+  color: var(--muted);
+}
+.asrs-task-card ol {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 4px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.asrs-task-card li {
+  height: 5px;
+  border-radius: 3px;
+  background: var(--line);
+}
+.asrs-task-card li[data-complete="true"] {
+  background: var(--green);
+}
+.asrs-task-card li[aria-current="step"] {
+  background: var(--primary);
+}
+.asrs-task-card.blocked li[aria-current="step"] {
+  background: var(--amber);
+}
+.asrs-task-card li > span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.asrs-progress-empty {
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  padding: 20px 5px;
+  color: var(--muted);
+  gap: 8px;
+}
+.asrs-progress-empty strong {
+  color: var(--ink);
+  font-size: 13px;
+}
+.asrs-progress-empty p,
+.asrs-progress-caption {
+  font-size: 11px;
+  line-height: 1.6;
+  margin: 0;
+  color: var(--muted);
+}
+.asrs-progress-caption {
+  margin-top: 16px;
+  overflow-wrap: anywhere;
+}
+.asrs-monitor-notice {
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--amber);
+  border-radius: 6px;
+  font-size: 12px;
+}
+.asrs-data-shell {
+  padding-bottom: 36px;
+}
+.asrs-data-heading {
+  display: flex;
+  justify-content: space-between;
+  gap: 20px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.asrs-data-heading h1 {
+  font-size: 26px;
+  margin: 12px 0 4px;
+}
+.asrs-data-heading p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.asrs-data-selection {
+  flex: 1 1 260px;
+  max-width: 420px;
+}
+.asrs-back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--primary);
+  text-decoration: none;
+}
+.asrs-back-link:hover {
+  text-decoration: underline;
+}
+.asrs-setup-heading {
+  justify-content: space-between;
+}
+.asrs-setup-heading h2 {
+  font-size: 18px;
+  margin: 0;
+}
+@media (max-width: 1150px) {
+  .asrs-live-layout {
+    grid-template-columns: minmax(0, 1fr) 245px;
+    gap: 12px;
+  }
+  .asrs-progress-panel {
+    padding: 14px;
+  }
+  .asrs-monitor-toolbar {
+    gap: 12px;
+  }
+  .asrs-monitor-actions {
+    margin-left: 0;
+  }
+}
+@media (max-width: 850px) {
+  .asrs-live-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .asrs-task-list {
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    max-height: 340px;
+  }
+  .asrs-run-facts {
+    grid-template-columns: repeat(4, 1fr);
+  }
+  .asrs-overall-progress {
+    margin: 12px 0;
+  }
+}
+@media (max-width: 500px) {
+  .asrs-run-selector {
+    max-width: none;
+  }
+  .asrs-monitor-toolbar {
+    padding: 12px;
+  }
+  .asrs-monitor-actions {
+    width: 100%;
+  }
+  .asrs-monitor-actions .button {
+    font-size: 11px;
+    padding: 8px 10px;
+  }
+  .asrs-live-stage .panel {
+    padding: 12px;
+  }
+  .asrs-live-stage .three-stage,
+  .asrs-live-stage .three-loading {
+    height: 340px;
+  }
+  .asrs-run-facts {
+    grid-template-columns: 1fr 1fr;
+  }
+  .asrs-data-shell {
+    padding: 20px 14px;
+  }
+}
+
+.asrs-monitor-actions a.button { text-decoration: none; }

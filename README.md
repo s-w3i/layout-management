@@ -1,6 +1,8 @@
-# Setup and deployment
+# Layout Generator
 
-## Prerequisites
+A web application for warehouse layout planning, inventory management and ASRS simulation. Generate and publish warehouse layouts, then run an automatic 3D warehouse demonstration with authenticated stock-confirmation APIs.
+
+## Local setup prerequisites
 
 Install these on the machine that will run the application:
 
@@ -76,14 +78,19 @@ The first start creates `.data/app.sqlite` and migrates existing workspace and a
 4. Finish layout generation, synchronize the warehouse, then open **Publish** to validate and publish a release.
 5. On **Integration**, create a read or operate API key and copy it once. Use the [integration setup and API reference](docs/API.md) to connect the consuming system.
 
-Use **Overview → Create backup** to create a consistent SQLite snapshot. Original upload files should also be included in deployment backups.
+Use **Overview → Create backup** to create a consistent SQLite snapshot. Include original upload files in your backups too.
 
 ## Set up ASRS simulation
 
 1. Import the ASRS grid, calculate stock requirements, generate the layout and publish the warehouse.
 2. Import the original order file if the selected history has no retained order lines.
-3. Open **ASRS simulation**, connect to the deployed warehouse API and select the published warehouse and order history.
-4. Choose dates/months, playback speed and replenishment lead time, then press **Prepare simulation → Start**.
+3. Open **ASRS simulation → New simulation → Connect**. The current server provides a temporary read key automatically. Select the published warehouse and order history.
+4. Choose dates/months, replenishment lead time and **Automatic demonstration**, then press **Prepare simulation**. Review the finite opening supply in **Open run data**, then press **Start** on the main screen. Runs use real time at 1×, including travel and station work. All selected orders queue at Start; their original dates remain available for auditing.
+5. Follow the 3D warehouse and task progress on the main screen. Use **Pause/Resume** to control execution and **Open run data** to open balances, tables, API history and exports in a separate tab.
+
+The automatic device client confirms movements, stock verification, picking and finite-source refills through the authenticated [station APIs](docs/STATION_WORKFLOW.md). External mode allows integration clients to supply confirmations instead.
+
+Picking deducts tote stock only when its confirmation commits. Refilling transfers existing supply into a tote. Simulation stock is persisted separately from operational inventory, and the server continues execution when the browser is closed. Older runs remain readable; prepare a new run to use the confirmation workflow.
 
 Follow the [ASRS setup and operation instructions](docs/ASRS.md) for source connections, playback controls and stock-flow exports. Stop the server and back up the complete `.data/` directory to preserve both warehouse and simulation databases.
 
@@ -94,18 +101,6 @@ DATA_DIR=/absolute/path/to/warehouse-data npm start
 ```
 
 Use separate data directories for concurrently running application instances.
-
-## Deploy on a remote Linux machine
-
-Complete the prerequisite, checkout and build steps on the remote machine, then start the application there with `npm start`.
-
-The server listens on `127.0.0.1`. From your own computer, open an SSH tunnel, replacing `user@server` with your SSH login:
-
-```bash
-ssh -N -L 4317:127.0.0.1:4317 user@server
-```
-
-Keep both the application and SSH tunnel running, then open **http://127.0.0.1:4317** on your computer. If using a custom port, use that port on both sides of the tunnel and in the browser URL.
 
 ## Back up and update
 
@@ -125,7 +120,7 @@ npm run build
 npm start
 ```
 
-Keep `.data/` when updating or moving the deployment. To restore the backup into a stopped deployment, run this from the project directory:
+Keep `.data/` when updating or moving the application. To restore the backup while the server is stopped, run this from the project directory:
 
 ```bash
 tar -xzf ../layout-generator-data-backup.tar.gz

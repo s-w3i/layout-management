@@ -713,9 +713,10 @@ for (const signal of ["SIGINT", "SIGTERM"] as const)
       process.exit(1);
     });
   });
-server.listen(port, "127.0.0.1", () =>
-  console.log(`Layout Generator: http://127.0.0.1:${port}`),
-);
+server.listen(port, "127.0.0.1", () => {
+  console.log(`Layout Generator: http://127.0.0.1:${port}`);
+  void asrs.startDevices().catch(error => console.error("ASRS device startup:", error.message));
+});
 for (const signal of ["SIGINT", "SIGTERM"] as const)
   process.on(signal, () => {
     for (const job of jobs.values()) job.cancel?.();

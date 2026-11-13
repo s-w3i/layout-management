@@ -2201,6 +2201,19 @@ export class WarehouseDatabase {
     );
     return { id, token, scope: value.scope };
   }
+  simulationDeviceKey(release = false) {
+    return this.transaction(() => {
+      const previous = this.get("SELECT value FROM metadata WHERE key='simulation_device_key'");
+      if (previous) {
+        this.revokeKey(previous.value);
+        this.run("DELETE FROM metadata WHERE key='simulation_device_key'");
+      }
+      if (release) return null;
+      const key = this.createKey({ name: "ASRS simulated device (temporary)", scope: "operate" });
+      this.run("INSERT INTO metadata(key,value) VALUES('simulation_device_key',?)", key.id);
+      return key;
+    });
+  }
   revokeKey(id: string) {
     this.required("SELECT id FROM api_keys WHERE id=?", id);
     this.run(

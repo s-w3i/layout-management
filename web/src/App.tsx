@@ -180,6 +180,15 @@ export default function App() {
   const [area, setArea] = useState("history");
   const [operationsOpened, setOperationsOpened] = useState(false);
   const [simulationOpened, setSimulationOpened] = useState(false);
+  useEffect(() => {
+    if (
+      ready &&
+      new URLSearchParams(window.location.search).has("simulation")
+    ) {
+      setArea("simulation");
+      setSimulationOpened(true);
+    }
+  }, [ready]);
   const [selected, setSelected] = useState(""),
     [busy, setBusy] = useState<{
       label: string;
@@ -971,7 +980,9 @@ export default function App() {
           </div>
         </header>
         <main id="main-content" className="main-content">
-          <div className="page-intro">
+          <div
+            className={`page-intro ${area === "simulation" ? "simulation-intro" : ""}`}
+          >
             <div>
               <div className="eyebrow">
                 {area === "history" ? (
@@ -993,7 +1004,7 @@ export default function App() {
                 {area === "history"
                   ? historyNames[historyView]
                   : area === "simulation"
-                    ? "Run the warehouse. Trace every item."
+                    ? "ASRS simulation"
                     : area === "management"
                       ? "Prepare data. Publish with confidence."
                       : area === "operations"
@@ -1004,7 +1015,7 @@ export default function App() {
                 {area === "history"
                   ? "Prepare historical demand, explore SKU relationships and resolve missing data before warehouse generation."
                   : area === "simulation"
-                    ? "Replay demand against a deployed ASRS layout, replenish to assigned stock targets and inspect the complete stock-flow ledger."
+                    ? "Watch the warehouse and follow task progress in real time."
                     : area === "management"
                       ? "Manage warehouse records and operational stock, then provide versioned data to external systems."
                       : area === "operations"
@@ -2242,6 +2253,11 @@ export default function App() {
                 <AsrsSimulation
                   visible={area === "simulation"}
                   workspaceId={workspaceId}
+                  initialRunId={
+                    new URLSearchParams(window.location.search).get(
+                      "simulation",
+                    ) || undefined
+                  }
                 />
               )}
             </div>

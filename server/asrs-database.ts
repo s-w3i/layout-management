@@ -32,10 +32,26 @@ const eventFields = [
   "crane",
   "cycle_id",
   "reason",
+  "actor",
+  "request_id",
+  "wall_time_utc",
+  "task_revision",
+  "tote_revision",
+  "reserved_delta_micro",
+  "instruction_json",
 ];
+const eventDefaults: Record<string, string | number> = {
+  actor: "",
+  request_id: "",
+  wall_time_utc: "",
+  instruction_json: "",
+  task_revision: 0,
+  tote_revision: 0,
+  reserved_delta_micro: 0,
+};
 const skuMovementKinds: Record<string, string[]> = {
   consume: ["ORDER_OUT"],
-  replenish: ["REPLENISH_IN", "RETURN_PUTAWAY"],
+  replenish: ["REPLENISH_IN", "RETURN_PUTAWAY", "REFILL_CONFIRMED"],
   return: ["RETURN_IN"],
 };
 
@@ -50,7 +66,7 @@ export class AsrsDatabase {
     );
     const version = (this.db.prepare("PRAGMA user_version").get() as Row)
       .user_version;
-    if (version > 1)
+    if (version > 2)
       throw new Error("Simulation database is newer than this application");
     if (!version)
       this.db.exec(`
@@ -71,6 +87,29 @@ export class AsrsDatabase {
       PRAGMA user_version=1;
       COMMIT;
     `);
+    if (version < 2)
+      this.transaction(() => {
+        this.db.exec(`
+        ALTER TABLE loads ADD COLUMN revision INTEGER NOT NULL DEFAULT 1;
+        ALTER TABLE loads ADD COLUMN reserved_micro INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE receiving ADD COLUMN revision INTEGER NOT NULL DEFAULT 1;
+        ALTER TABLE receiving ADD COLUMN reserved_micro INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE events ADD COLUMN instruction_json TEXT NOT NULL DEFAULT '';
+        ALTER TABLE events ADD COLUMN actor TEXT NOT NULL DEFAULT '';
+        ALTER TABLE events ADD COLUMN request_id TEXT NOT NULL DEFAULT '';
+        ALTER TABLE events ADD COLUMN wall_time_utc TEXT NOT NULL DEFAULT '';
+        ALTER TABLE events ADD COLUMN task_revision INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE events ADD COLUMN tote_revision INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE events ADD COLUMN reserved_delta_micro INTEGER NOT NULL DEFAULT 0;
+        CREATE TABLE station_tasks(sequence INTEGER PRIMARY KEY,run_id INTEGER NOT NULL REFERENCES runs(pk),id TEXT NOT NULL,state TEXT NOT NULL,station_id TEXT NOT NULL,payload_json TEXT NOT NULL,UNIQUE(run_id,id));
+        CREATE INDEX station_task_lookup ON station_tasks(run_id,station_id,state);
+        CREATE TABLE confirmations(run_id INTEGER NOT NULL REFERENCES runs(pk),request_id TEXT NOT NULL,request_hash TEXT NOT NULL,result_json TEXT NOT NULL,actor TEXT NOT NULL,created_at TEXT NOT NULL,PRIMARY KEY(run_id,request_id));
+        CREATE TRIGGER immutable_confirmation_update BEFORE UPDATE ON confirmations BEGIN SELECT RAISE(ABORT,'Confirmations are immutable'); END;
+        CREATE TRIGGER immutable_confirmation_delete BEFORE DELETE ON confirmations BEGIN SELECT RAISE(ABORT,'Confirmations are immutable'); END;
+        CREATE TABLE device_actions(run_id INTEGER NOT NULL REFERENCES runs(pk),request_id TEXT NOT NULL,payload_json TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',attempts INTEGER NOT NULL DEFAULT 0,error TEXT NOT NULL DEFAULT '',PRIMARY KEY(run_id,request_id));
+        PRAGMA user_version=2;
+      `);
+      });
     this.db.exec(
       "CREATE TABLE IF NOT EXISTS runtime_owner(singleton INTEGER PRIMARY KEY CHECK(singleton=1),pid INTEGER NOT NULL,identity TEXT NOT NULL,token TEXT NOT NULL)",
     );
@@ -270,6 +309,42 @@ export class AsrsDatabase {
       );
   }
   save(id: string, checkpoint: Row, summary: Row) {
+    if (checkpoint.version === 3) {
+      const key = this.key(id);
+      const update = this.db.prepare(
+        "UPDATE loads SET revision=?,reserved_micro=? WHERE run_id=? AND id=?",
+      );
+      const model = JSON.parse(this.required(id, true).model_json);
+      model.loads.forEach((l: Row, i: number) =>
+        update.run(
+          checkpoint.load_revisions[i],
+          checkpoint.load_reserved[i],
+          key,
+          l.id,
+        ),
+      );
+      const supply = this.db.prepare(
+        "INSERT INTO receiving(run_id,sku,quantity_micro,revision,reserved_micro) VALUES(?,?,?,?,?) ON CONFLICT(run_id,sku) DO UPDATE SET quantity_micro=excluded.quantity_micro,revision=excluded.revision,reserved_micro=excluded.reserved_micro",
+      );
+      for (const sku of Object.keys(checkpoint.receiving))
+        supply.run(
+          key,
+          sku,
+          checkpoint.receiving[sku],
+          checkpoint.supply_revisions[sku] ?? 1,
+          checkpoint.supply_reserved[sku] ?? 0,
+        );
+      this.db
+        .prepare(
+          "UPDATE device_actions SET status='obsolete' WHERE run_id=? AND status IN ('pending','retrying')",
+        )
+        .run(key);
+      const action = this.db.prepare(
+        "INSERT INTO device_actions(run_id,request_id,payload_json) VALUES(?,?,?) ON CONFLICT(run_id,request_id) DO UPDATE SET status=CASE WHEN device_actions.error='' THEN 'pending' ELSE 'retrying' END",
+      );
+      for (const value of summary.pending_actions ?? [])
+        action.run(key, value.request_id, JSON.stringify(value));
+    }
     this.db
       .prepare(
         "UPDATE runs SET checkpoint_json=?,summary_json=?,updated_at=? WHERE id=?",
@@ -294,15 +369,29 @@ export class AsrsDatabase {
         "UPDATE loads SET quantity_micro=?,location=? WHERE run_id=? AND id=?",
       ),
       receiving = this.db.prepare(
-        "INSERT INTO receiving VALUES(?,?,?) ON CONFLICT(run_id,sku) DO UPDATE SET quantity_micro=quantity_micro+excluded.quantity_micro",
+        "INSERT INTO receiving(run_id,sku,quantity_micro) VALUES(?,?,?) ON CONFLICT(run_id,sku) DO UPDATE SET quantity_micro=quantity_micro+excluded.quantity_micro",
       ),
       line = this.db.prepare(
         "UPDATE orders SET fulfilled_micro=fulfilled_micro+?,status=?,shortage_micro=? WHERE run_id=? AND source_row=?",
       ),
       cycle = this.db.prepare("INSERT INTO cycles VALUES(?,?,?,?,?,?)");
     return {
+      task: (task) => {
+        this.db
+          .prepare(
+            "INSERT INTO station_tasks(run_id,id,state,station_id,payload_json) VALUES(?,?,?,?,?) ON CONFLICT(run_id,id) DO UPDATE SET state=excluded.state,payload_json=excluded.payload_json",
+          )
+          .run(key, task.id, task.state, task.station_id, JSON.stringify(task));
+      },
       event: (r) => {
-        event.run(key, ...eventFields.map((field) => r[field]));
+        event.run(
+          key,
+          ...eventFields.map((field) =>
+            Object.hasOwn(eventDefaults, field)
+              ? (r[field] ?? eventDefaults[field])
+              : r[field],
+          ),
+        );
         if (r.load_id)
           updateLoad.run(r.load_balance_micro, r.load_location, key, r.load_id);
         if (r.receiving_delta_micro)
@@ -369,7 +458,9 @@ export class AsrsDatabase {
           _cycle_kind ||
           (row.kind === "ORDER_OUT"
             ? "pick"
-            : ["REPLENISH_IN", "RETURN_PUTAWAY"].includes(row.kind)
+            : ["REPLENISH_IN", "RETURN_PUTAWAY", "REFILL_CONFIRMED"].includes(
+                  row.kind,
+                )
               ? "refill"
               : "");
         if (!cycleKind && row.cycle_id) {
@@ -412,9 +503,11 @@ export class AsrsDatabase {
           sku_before_micro: row.sku_balance_micro - row.delta_micro,
           sku_after_micro: row.sku_balance_micro,
           consumed_micro: row.kind === "ORDER_OUT" ? row.quantity_micro : 0,
-          replenished_micro: ["REPLENISH_IN", "RETURN_PUTAWAY"].includes(
-            row.kind,
-          )
+          replenished_micro: [
+            "REPLENISH_IN",
+            "RETURN_PUTAWAY",
+            "REFILL_CONFIRMED",
+          ].includes(row.kind)
             ? row.quantity_micro
             : 0,
           returned_micro: row.kind === "RETURN_IN" ? row.quantity_micro : 0,
@@ -442,7 +535,13 @@ export class AsrsDatabase {
             `SELECT * FROM orders WHERE ${where} ORDER BY source_row LIMIT ?`,
           )
           .all(...args, limit) as Row[]
-      ).map((row) => ({ ...row, run_id: id }));
+      ).map((row) => ({
+        ...row,
+        remaining_micro:
+          Math.max(0, row.quantity_micro) -
+          (row.quantity_micro > 0 ? row.fulfilled_micro : 0),
+        run_id: id,
+      }));
       return {
         rows,
         next_after: rows.at(-1)?.source_row ?? after,
@@ -451,6 +550,110 @@ export class AsrsDatabase {
     }
     throw new Error("Unknown simulation data view");
   }
+  confirmation(id: string, request: string): Row | undefined {
+    return this.db
+      .prepare("SELECT * FROM confirmations WHERE run_id=? AND request_id=?")
+      .get(this.key(id), request) as Row | undefined;
+  }
+  eventCursor(id: string): number {
+    return (
+      this.db
+        .prepare(
+          "SELECT COALESCE(MAX(sequence),0) AS cursor FROM events WHERE run_id=?",
+        )
+        .get(this.key(id)) as Row
+    ).cursor;
+  }
+  confirmed(
+    id: string,
+    request: string,
+    hash: string,
+    result: Row,
+    actor: string,
+  ) {
+    this.db
+      .prepare("INSERT INTO confirmations VALUES(?,?,?,?,?,?)")
+      .run(
+        this.key(id),
+        request,
+        hash,
+        JSON.stringify(result),
+        actor,
+        new Date().toISOString(),
+      );
+    this.db
+      .prepare(
+        "UPDATE device_actions SET status='completed',error='' WHERE run_id=? AND request_id=?",
+      )
+      .run(this.key(id), request);
+  }
+  tasks(id: string, query: Row = {}) {
+    const limit = Math.min(
+      500,
+      Math.max(1, Math.trunc(Number(query.limit) || 100)),
+    );
+    const after = Number(query.after || 0);
+    if (!Number.isSafeInteger(after) || after < 0)
+      throw new Error("Invalid task cursor");
+    const rows = (
+      this.db
+        .prepare(
+          "SELECT * FROM station_tasks WHERE run_id=? AND sequence>? AND (?='' OR station_id=?) AND (?='' OR state=?) ORDER BY sequence LIMIT ?",
+        )
+        .all(
+          this.key(id),
+          after,
+          query.station_id || "",
+          query.station_id || "",
+          query.state || "",
+          query.state || "",
+          limit,
+        ) as Row[]
+    ).map((r) => ({ ...JSON.parse(r.payload_json), sequence: r.sequence }));
+    return {
+      rows,
+      next_after: rows.at(-1)?.sequence ?? after,
+      done: rows.length < limit,
+    };
+  }
+  station(id: string, station: string) {
+    const r = this.db
+      .prepare(
+        "SELECT payload_json FROM station_tasks WHERE run_id=? AND station_id=? AND state<>'completed' ORDER BY sequence DESC LIMIT 1",
+      )
+      .get(this.key(id), station) as Row | undefined;
+    return { task: r ? JSON.parse(r.payload_json) : null };
+  }
+  supply(id: string, query: Row = {}) {
+    return (
+      this.db
+        .prepare(
+          "SELECT sku,quantity_micro,reserved_micro,quantity_micro-reserved_micro AS available_micro,revision FROM receiving WHERE run_id=? AND (?='' OR sku=?) ORDER BY sku",
+        )
+        .all(this.key(id), query.sku || "", query.sku || "") as Row[]
+    ).map((r) => ({ ...r, id: `RECEIVING:${r.sku}` }));
+  }
+  actions(id: string) {
+    return (
+      this.db
+        .prepare(
+          "SELECT * FROM device_actions WHERE run_id=? ORDER BY rowid DESC LIMIT 100",
+        )
+        .all(this.key(id)) as Row[]
+    ).map((r) => ({
+      ...JSON.parse(r.payload_json),
+      status: r.status,
+      attempts: r.attempts,
+      error: r.error,
+    }));
+  }
+  actionAttempt(id: string, request: string, error: string) {
+    this.db
+      .prepare(
+        "UPDATE device_actions SET attempts=attempts+1,error=?,status=? WHERE run_id=? AND request_id=? AND status IN ('pending','retrying')",
+      )
+      .run(error, error ? "retrying" : "pending", this.key(id), request);
+  }
   stock(id: string, query: Row): Row[] {
     return (
       this.db
@@ -458,6 +661,10 @@ export class AsrsDatabase {
           "SELECT l.*,COALESCE(r.quantity_micro,0) AS receiving_micro FROM loads l LEFT JOIN receiving r ON r.run_id=l.run_id AND r.sku=l.sku WHERE l.run_id=? AND (?='' OR l.sku=?) ORDER BY l.sku,l.id",
         )
         .all(this.key(id), query.sku || "", query.sku || "") as Row[]
-    ).map((row) => ({ ...row, run_id: id }));
+    ).map((row) => ({
+      ...row,
+      available_micro: row.quantity_micro - row.reserved_micro,
+      run_id: id,
+    }));
   }
 }

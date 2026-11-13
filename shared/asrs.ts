@@ -3,8 +3,7 @@ import { validDate } from "./dates.js";
 import { scaledQuantity } from "./inventory.js";
 
 export type Vec3 = [number, number, number];
-export type SimulationSpeed = number | "max";
-export const asrsEngineVersion = "asrs_quantity/v1";
+export const asrsEngineVersion = "asrs_confirmations/v2";
 export type DateMode =
   | "one_date"
   | "multiple_dates"
@@ -27,8 +26,8 @@ export interface AsrsSettings {
   replacement_seconds: number;
   replenishment_lead_seconds: number;
   workstation_height_m: number;
-  speed: SimulationSpeed;
-  skip_idle: boolean;
+  speed: 1;
+  skip_idle: false;
 }
 export const defaultAsrsSettings: AsrsSettings = {
   axes: [
@@ -42,7 +41,7 @@ export const defaultAsrsSettings: AsrsSettings = {
   replenishment_lead_seconds: 60,
   workstation_height_m: 0.5375,
   speed: 1,
-  skip_idle: true,
+  skip_idle: false,
 };
 export interface AsrsLoad {
   id: string;
@@ -117,17 +116,6 @@ export function simulationDates(
   const wanted = new Set(chosen);
   return all.filter((d) => wanted.has(byMonth ? d.slice(0, 7) : d));
 }
-export function validateSpeed(value: unknown): SimulationSpeed {
-  if (value === "max") return value;
-  if (
-    typeof value !== "number" ||
-    !Number.isFinite(value) ||
-    value < 1 ||
-    value > Number.MAX_SAFE_INTEGER
-  )
-    throw new Error("Speed must be at least 1×, or Max");
-  return value;
-}
 export function asrsSettings(value: Row = {}): AsrsSettings {
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new Error("Simulation settings must be an object");
@@ -167,9 +155,10 @@ export function asrsSettings(value: Row = {}): AsrsSettings {
       settings[key] < 0
     )
       throw new Error(`${key} must be a finite nonnegative number`);
-  settings.speed = validateSpeed(settings.speed);
-  if (typeof settings.skip_idle !== "boolean")
-    throw new Error("Skip idle must be true or false");
+  if (settings.speed !== 1 || settings.skip_idle !== false)
+    throw new Error(
+      "Simulation runs in real time at 1×; fast-forward and idle skipping are unavailable",
+    );
   return settings;
 }
 export function axisDuration(distance: number, axis: Axis): number {

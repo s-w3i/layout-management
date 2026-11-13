@@ -630,3 +630,252 @@ openapi.components.schemas.InventoryOperation.oneOf = [
     required: ["task_id", "destination"],
   },
 ];
+
+// Station integrations use the same contracts as the automatic demonstration.
+openapi.info.version = "1.1.0";
+const asrsSchema = openapi.components.schemas;
+const quantityText = {
+  type: "string",
+  pattern: "^[0-9]+(\\.[0-9]{1,6})?$",
+  description: "Exact base-UOM quantity, up to six decimal places",
+};
+const taskIdentity = {
+  request_id: { type: "string", minLength: 1, maxLength: 240 },
+  reason: { type: "string", minLength: 1, maxLength: 500 },
+  station_id: string,
+  tote_id: string,
+  sku: string,
+  expected_task_revision: { type: "integer", minimum: 1 },
+  expected_tote_revision: { type: "integer", minimum: 1 },
+};
+const taskRequest = (extra: Record<string, unknown>, required: string[]) => ({
+  type: "object",
+  properties: { ...taskIdentity, ...extra },
+  required: [...Object.keys(taskIdentity), ...required],
+});
+asrsSchema.AsrsMovementConfirmation = taskRequest(
+  { step: { enum: ["pickup", "station_arrival", "return"] } },
+  ["step"],
+);
+asrsSchema.AsrsStockVerification = taskRequest(
+  { observed_quantity: quantityText },
+  ["observed_quantity"],
+);
+asrsSchema.AsrsPickConfirmation = taskRequest(
+  {
+    lines: {
+      type: "array",
+      minItems: 1,
+      items: {
+        type: "object",
+        required: ["source_row", "picked_quantity"],
+        properties: {
+          source_row: { type: "integer" },
+          picked_quantity: quantityText,
+        },
+      },
+    },
+    remaining_quantity: quantityText,
+  },
+  ["lines", "remaining_quantity"],
+);
+asrsSchema.AsrsRefillConfirmation = taskRequest(
+  {
+    source_position_id: string,
+    expected_source_revision: { type: "integer", minimum: 1 },
+    added_quantity: quantityText,
+    resulting_quantity: quantityText,
+  },
+  [
+    "source_position_id",
+    "expected_source_revision",
+    "added_quantity",
+    "resulting_quantity",
+  ],
+);
+asrsSchema.AsrsException = taskRequest({ code: string }, ["code"]);
+asrsSchema.AsrsExceptionResolution = taskRequest(
+  {
+    resolution: { enum: ["retry", "adjust_count"] },
+    observed_quantity: {
+      ...quantityText,
+      description:
+        "Required for adjust_count; creates a separate count adjustment",
+    },
+  },
+  ["resolution"],
+);
+asrsSchema.AsrsReceipt = {
+  type: "object",
+  required: [
+    "request_id",
+    "reason",
+    "sku",
+    "quantity",
+    "source_reference",
+    "expected_source_revision",
+  ],
+  properties: {
+    request_id: taskIdentity.request_id,
+    reason: taskIdentity.reason,
+    sku: string,
+    quantity: quantityText,
+    source_reference: string,
+    source_position_id: string,
+    expected_source_revision: { type: "integer", minimum: 1 },
+    kind: { enum: ["receipt", "return"] },
+    source_row: {
+      type: "integer",
+      description:
+        "Required for a return; must match an unreconciled negative source row",
+    },
+    verified: {
+      type: "boolean",
+      description: "Returns require true after stock verification",
+    },
+  },
+};
+asrsSchema.AsrsTask = {
+  type: "object",
+  properties: {
+    id: string,
+    station_id: string,
+    tote_id: string,
+    sku: string,
+    kind: { enum: ["pick", "refill"] },
+    state: string,
+    revision: { type: "integer" },
+    requested_micro: { type: "integer" },
+    confirmed_micro: { type: "integer" },
+    verified_micro: { type: ["integer", "null"] },
+    before_micro: { type: "integer" },
+    after_micro: { type: "integer" },
+    last_request_id: string,
+    lines: array(object),
+    action: {
+      description:
+        "Next permitted command, stable request ID, ready_at in elapsed simulation seconds, and suggested body",
+      type: ["object", "null"],
+    },
+    exception: string,
+  },
+};
+asrsSchema.AsrsConfirmationResult = {
+  type: "object",
+  properties: {
+    task_id: string,
+    state: string,
+    task_revision: { type: "integer" },
+    tote_id: string,
+    tote_revision: { type: "integer" },
+    tote_quantity: quantityText,
+    confirmed_quantity: quantityText,
+    event_sequence: { type: "integer" },
+  },
+};
+asrsSchema.AsrsStockPosition = {
+  type: "object",
+  properties: {
+    id: string,
+    sku: string,
+    location: string,
+    quantity_micro: { type: "integer" },
+    reserved_micro: { type: "integer" },
+    available_micro: { type: "integer" },
+    revision: { type: "integer" },
+  },
+};
+const asrsPrefix = "/api/v1/asrs/runs/{runId}";
+for (const [path, summary] of [
+  [
+    "snapshot",
+    "Read committed run state, balances, task/action history and a consistent event cursor",
+  ],
+  [
+    "tasks",
+    "Read paginated task instructions and confirmation history; filters: after, limit, station_id, state",
+  ],
+  ["stock", "Read tote and finite supply stock; optional sku filter"],
+  [
+    "orders",
+    "Read source order fulfillment; filters: after, limit, sku, status, date",
+  ],
+  [
+    "events",
+    "Read immutable stock/work events after a durable sequence cursor; filters: after, limit, sku, source_row, kind",
+  ],
+])
+  openapi.paths[`${asrsPrefix}/${path}`] = {
+    get: read(summary, [pathId("runId")]),
+  };
+openapi.paths[`${asrsPrefix}/stations/{stationId}/task`] = {
+  get: read("Read current station work, or task:null when empty", [
+    pathId("runId"),
+    pathId("stationId"),
+  ]),
+};
+for (const [path, schema, summary] of [
+  [
+    "confirm-movement",
+    "AsrsMovementConfirmation",
+    "Confirm tote pickup, station arrival or return; no stock deduction",
+  ],
+  [
+    "verify-stock",
+    "AsrsStockVerification",
+    "Verify stock before picking/refilling; mismatches block the task",
+  ],
+  [
+    "confirm-pick",
+    "AsrsPickConfirmation",
+    "Deduct actual picked quantities and update orders atomically",
+  ],
+  [
+    "confirm-refill",
+    "AsrsRefillConfirmation",
+    "Transfer reserved finite supply into a verified tote atomically",
+  ],
+  [
+    "report-exception",
+    "AsrsException",
+    "Block affected work while retaining stock and reservations",
+  ],
+  [
+    "resolve-exception",
+    "AsrsExceptionResolution",
+    "Resolve a blocked task through retry or an audited count correction",
+  ],
+  [
+    "receipts",
+    "AsrsReceipt",
+    "Record incoming supply or a verified source return",
+  ],
+]) {
+  const receipt = path === "receipts";
+  openapi.paths[
+    receipt ? `${asrsPrefix}/receipts` : `${asrsPrefix}/tasks/{taskId}/${path}`
+  ] = {
+    post: {
+      summary: `${summary} (operate key required)`,
+      security: [{ bearerAuth: [] }],
+      description:
+        "Run must be running. Actor derives from the API key. Retry an identical request with the same request_id for the original committed result, even after the run ends. A changed body or stale revision returns 409. All quantities are exact base units. Simulated and external clients use the same transaction handler.",
+      parameters: [pathId("runId"), ...(receipt ? [] : [pathId("taskId")])],
+      requestBody: {
+        required: true,
+        content: { "application/json": { schema: reference(schema) } },
+      },
+      responses: {
+        "200": {
+          ...response,
+          content: {
+            "application/json": {
+              schema: receipt ? object : reference("AsrsConfirmationResult"),
+            },
+          },
+        },
+        ...errorResponses,
+      },
+    },
+  };
+}

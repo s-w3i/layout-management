@@ -4,11 +4,13 @@ import { Storage } from "./storage.js";
 import { warehouseRead } from "./asrs-worker.js";
 import { csvString, type Row } from "../shared/model.js";
 import { exactQuantity } from "../shared/inventory.js";
+import { SimulatedDevices } from "./asrs-devices.js";
 
 export class AsrsApi {
   private worker: Storage;
   private preparations = new Set<Promise<unknown>>();
   private closing: Promise<void> | null = null;
+  private devices: SimulatedDevices;
   constructor(
     private warehouse: Storage,
     data: string,
@@ -19,6 +21,10 @@ export class AsrsApi {
       undefined,
       new URL("./asrs-worker.js", import.meta.url),
     );
+    this.devices = new SimulatedDevices(warehouse, this.worker, localUrl);
+  }
+  startDevices() {
+    return this.devices.start();
   }
   get ready() {
     return this.worker.ready;
@@ -60,9 +66,17 @@ export class AsrsApi {
     body: (req: IncomingMessage) => Promise<Row>,
     send: (res: ServerResponse, status: number, value: unknown) => void,
   ) {
-    if (!url.pathname.startsWith("/api/asrs/")) return false;
+    const external = url.pathname.startsWith("/api/v1/asrs/");
+    if (!external && !url.pathname.startsWith("/api/asrs/")) return false;
+    const key = external
+      ? await this.warehouse.call(
+          "authenticate",
+          (req.headers.authorization || "").replace(/^Bearer /, ""),
+          req.method !== "GET",
+        )
+      : null;
     const parts = url.pathname
-        .slice("/api/asrs/".length)
+        .slice((external ? "/api/v1/asrs/" : "/api/asrs/").length)
         .split("/")
         .map(decodeURIComponent),
       method = req.method;
@@ -70,6 +84,65 @@ export class AsrsApi {
       send(res, status, value);
       return true;
     };
+    if (external) {
+      if (parts[0] !== "runs" || !parts[1])
+        return reply({ error: "Unknown ASRS integration endpoint" }, 404);
+      const id = parts[1],
+        view = parts[2],
+        query = Object.fromEntries(url.searchParams);
+      if (method === "GET" && parts.length === 3) {
+        if (view === "snapshot")
+          return reply(await this.worker.call("snapshot", id));
+        if (view === "tasks")
+          return reply(await this.worker.call("tasks", id, query));
+        if (view === "stock") {
+          const snapshot = await this.worker.call("snapshot", id);
+          return reply({
+            totes: snapshot.stock.filter(
+              (r: Row) => !query.sku || r.sku === query.sku,
+            ),
+            supply: snapshot.supply.filter(
+              (r: Row) => !query.sku || r.sku === query.sku,
+            ),
+          });
+        }
+        if (["events", "orders"].includes(view))
+          return reply(await this.worker.call("page", id, view, query));
+      }
+      if (
+        method === "GET" &&
+        view === "stations" &&
+        parts.length === 5 &&
+        parts[4] === "task"
+      )
+        return reply(await this.worker.call("station", id, parts[3]));
+      if (
+        method === "POST" &&
+        ((view === "receipts" && parts.length === 3) ||
+          (view === "tasks" &&
+            parts.length === 5 &&
+            [
+              "confirm-movement",
+              "verify-stock",
+              "confirm-pick",
+              "confirm-refill",
+              "report-exception",
+              "resolve-exception",
+            ].includes(parts[4])))
+      ) {
+        return reply(
+          await this.worker.call(
+            "command",
+            id,
+            view === "tasks" ? parts[3] : "",
+            view === "receipts" ? "receipts" : parts[4],
+            await body(req),
+            `integration:${key.name}`,
+          ),
+        );
+      }
+      return reply({ error: "Unknown ASRS integration endpoint" }, 404);
+    }
     if (method === "POST" && ["connect", "calendar"].includes(parts[0])) {
       const value = await body(req),
         source = await this.source(value);
@@ -103,6 +176,8 @@ export class AsrsApi {
           dataset_id: value.dataset_id,
           selection: value.selection,
           settings: value.settings,
+          execution_mode: value.execution_mode,
+          supply_stock: value.supply_stock,
           source_url: source.base_url,
         });
       } catch (e) {
@@ -131,9 +206,36 @@ export class AsrsApi {
         if (view === "model") return reply(await this.worker.call("model", id));
         if (view === "stock")
           return reply(await this.worker.call("stock", id, query));
+        if (view === "stock.csv") {
+          const snapshot = await this.worker.call("snapshot", id);
+          const rows = [
+            ...snapshot.stock.map((r: Row) => ({ ...r, stock_type: "tote" })),
+            ...snapshot.supply.map((r: Row) => ({
+              ...r,
+              stock_type: "supply",
+            })),
+          ];
+          res.writeHead(200, {
+            "Content-Type": "text/csv; charset=utf-8",
+            "Content-Disposition": `attachment; filename="asrs-${id}-stock.csv"`,
+          });
+          res.end("\ufeff" + csvString(rows));
+          return true;
+        }
+        if (view === "snapshot")
+          return reply(await this.worker.call("snapshot", id));
+        if (view === "tasks")
+          return reply(await this.worker.call("tasks", id, query));
         if (["events", "orders", "sku-movements"].includes(view))
           return reply(await this.worker.call("page", id, view, query));
-        if (["events.csv", "orders.csv", "sku-movements.csv"].includes(view)) {
+        if (
+          [
+            "events.csv",
+            "orders.csv",
+            "sku-movements.csv",
+            "tasks.csv",
+          ].includes(view)
+        ) {
           const run = await this.worker.call("run", id),
             kind = view.split(".")[0],
             firstPage = await this.worker.call("page", id, kind, {
@@ -231,6 +333,7 @@ export class AsrsApi {
   }
   close() {
     return (this.closing ??= (async () => {
+      await this.devices.close();
       await this.worker.call("shutdown");
       await Promise.allSettled(this.preparations);
       await this.worker.close();

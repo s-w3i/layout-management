@@ -8,13 +8,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { WarehouseDatabase } from "../server/database.js";
+import { AsrsDatabase } from "../server/asrs-database.js";
+import { AsrsEngine } from "../server/asrs-engine.js";
 import { native, physical, sku } from "./fixtures.js";
 import { defaultAsrsSettings } from "../shared/asrs.js";
 import type { Row } from "../shared/model.js";
 import { parse as parseCsv } from "csv-parse/sync";
 import { exactQuantity } from "../shared/inventory.js";
 
-test("ASRS connects through the deployed API, pins versions, replays every date mode and recovers a crashed run", async (t) => {
+test("ASRS connects through the deployed API, enforces real time, exports results for every date mode and recovers a crashed run", async (t) => {
   const folder = await mkdtemp(join(tmpdir(), "layout-asrs-http-"));
   const db = new WarehouseDatabase(join(folder, "app.sqlite"));
   const project = JSON.parse(
@@ -218,6 +220,58 @@ test("ASRS connects through the deployed API, pins versions, replays every date 
     }
     throw new Error("ASRS run did not reach expected state");
   };
+  // Finish fixtures offline so export coverage does not need months of wall time.
+  const finishOffline = async (id: string) => {
+    child.kill("SIGTERM");
+    await once(child, "exit");
+    const results = new AsrsDatabase(join(folder, "asrs.sqlite"));
+    try {
+      const saved = results.required(id, true),
+        config = JSON.parse(saved.config_json),
+        model = JSON.parse(saved.model_json);
+      results.transaction(() => {
+        const engine = new AsrsEngine(
+          model,
+          config.dates,
+          config.settings,
+          (date) => results.orders(id, date),
+          results.sink(id),
+          JSON.parse(saved.checkpoint_json),
+        );
+        let steps = 0;
+        while (!engine.finished) {
+          const action = engine.actions()[0];
+          if (action) {
+            if (action.route === "receipts")
+              engine.receipt(action.body as any, "offline-fixture");
+            else
+              engine.command(
+                action.task_id,
+                action.body as any,
+                "offline-fixture",
+              );
+            engine.refreshActions();
+          } else engine.step();
+          assert.ok(++steps < 100000, "Fixture scheduler did not finish");
+        }
+        results.save(id, engine.checkpoint(), {
+          ...engine.snapshot(),
+          load_quantities: engine.model.loads.map(
+            (l) => engine.loads[l.id].quantity,
+          ),
+        });
+        results.status(
+          id,
+          engine.totals.unfulfilled ? "completed_with_shortages" : "completed",
+          "Offline export fixture",
+        );
+      });
+    } finally {
+      results.db.close();
+    }
+    await start();
+    return request(`/api/asrs/runs/${id}`);
+  };
   const auth = { Authorization: `Bearer ${key.token}` };
   const calendar = (await (
     await fetch(base + `/api/v1/datasets/${dataset}/calendar`, {
@@ -277,11 +331,7 @@ test("ASRS connects through the deployed API, pins versions, replays every date 
     token: key.token,
   });
   assert.equal(connection.warehouses[0].published_release_id, published.id);
-  const prepare = async (
-    selection: Row,
-    settings: Row = { speed: "max", skip_idle: true },
-    local = false,
-  ) => {
+  const prepare = async (selection: Row, settings: Row = {}, local = false) => {
     const result = await request("/api/asrs/runs", {
       name: "ASRS replay",
       base_url: local ? base : remote,
@@ -314,17 +364,27 @@ test("ASRS connects through the deployed API, pins versions, replays every date 
       const pinned = await request(`/api/asrs/runs/${run.id}/model`);
       assert.equal(pinned.release.id, published.id);
       assert.equal(pinned.release.checksum, published.checksum);
-      await request(`/api/asrs/runs/${run.id}/control`, {
-        action: "speed",
-        speed: 2500,
-      });
-      await request(`/api/asrs/runs/${run.id}/control`, {
-        action: "speed",
-        speed: "max",
-      });
+      for (const speed of [2500, "max"]) {
+        const response = await fetch(
+          base + `/api/asrs/runs/${run.id}/control`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "speed", speed }),
+          },
+        );
+        assert.equal(response.status, 400);
+      }
     }
     await request(`/api/asrs/runs/${run.id}/control`, { action: "resume" });
-    run = await wait(run.id, ["completed", "completed_with_shortages"]);
+    await delay(100);
+    run = await request(`/api/asrs/runs/${run.id}/control`, {
+      action: "pause",
+    });
+    assert.equal(run.config.settings.speed, 1);
+    assert.equal(run.config.settings.skip_idle, false);
+    assert.ok(run.state.now < 2, "Live API must not fast-forward");
+    run = await finishOffline(run.id);
     const orders = (await request(`/api/asrs/runs/${run.id}/orders?limit=5000`))
       .rows;
     assert.equal(orders.length, run.config.input_line_count);
@@ -421,7 +481,7 @@ test("ASRS connects through the deployed API, pins versions, replays every date 
     );
     if (index === 4) {
       assert.equal(run.state.totals.outbound, 19_000_000);
-      assert.equal(run.state.onhand_micro, 13_000_000);
+      assert.equal(run.state.onhand_micro, 23_000_000);
       assert.equal(run.state.totals.unfulfilled, 1);
     }
   }
@@ -439,7 +499,7 @@ test("ASRS connects through the deployed API, pins versions, replays every date 
     warehouse_id: warehouse,
     dataset_id: dataset,
     selection: { mode: "one_date", dates: ["2023-01-04"] },
-    settings: { speed: "max" },
+    settings: {},
   });
   const invalidRun = await wait(invalid.id, ["failed"]);
   assert.match(invalidRun.progress, /present/);
@@ -459,12 +519,14 @@ test("ASRS connects through the deployed API, pins versions, replays every date 
   const recovered = await request(`/api/asrs/runs/${run.id}`);
   assert.equal(recovered.status, "paused");
   assert.ok(recovered.state.now <= run.state.now);
-  await request(`/api/asrs/runs/${run.id}/control`, {
-    action: "speed",
-    speed: "max",
-  });
   await request(`/api/asrs/runs/${run.id}/control`, { action: "resume" });
-  const completed = await wait(run.id, ["completed_with_shortages"]);
+  await delay(100);
+  const resumed = await request(`/api/asrs/runs/${run.id}/control`, {
+    action: "pause",
+  });
+  assert.ok(resumed.state.now >= recovered.state.now);
+  assert.ok(resumed.state.now - recovered.state.now < 2);
+  const completed = await finishOffline(run.id);
   assert.equal(completed.state.totals.outbound, 19_000_000);
   assert.equal(
     (await request(`/api/asrs/runs/${run.id}/events?kind=OPENING`)).rows.length,
@@ -479,6 +541,197 @@ test("ASRS connects through the deployed API, pins versions, replays every date 
   assert.equal(
     (await request(`/api/asrs/runs/${stopped.id}`)).status,
     "stopped",
+  );
+  const automatic = await request("/api/asrs/runs", {
+    warehouse_id: warehouse,
+    dataset_id: dataset,
+    selection: { mode: "one_date", dates: ["2023-02-01"] },
+    settings: {
+      ...defaultAsrsSettings,
+      axes: [0, 1, 2].map(() => ({ speed: 1e8, acceleration: 1e8 })),
+      picking_seconds: 0.01,
+      replenishment_lead_seconds: 0.01,
+    },
+  });
+  await wait(automatic.id, ["ready"]);
+  const integrationPrefix = `/api/v1/asrs/runs/${automatic.id}`;
+  assert.equal(
+    (await fetch(base + integrationPrefix + "/snapshot")).status,
+    401,
+  );
+  assert.equal(
+    (await fetch(base + integrationPrefix + "/snapshot", { headers: auth }))
+      .status,
+    200,
+  );
+  assert.equal(
+    (
+      await fetch(base + integrationPrefix + "/receipts", {
+        method: "POST",
+        headers: { ...auth, "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      })
+    ).status,
+    403,
+  );
+  const revoked = await request("/api/manage/keys", {
+    name: "Revoked station",
+    scope: "operate",
+  });
+  assert.equal(
+    (await fetch(base + `/api/manage/keys/${revoked.id}`, { method: "DELETE" }))
+      .status,
+    200,
+  );
+  assert.equal(
+    (
+      await fetch(base + integrationPrefix + "/snapshot", {
+        headers: { Authorization: `Bearer ${revoked.token}` },
+      })
+    ).status,
+    401,
+  );
+  await request(`/api/asrs/runs/${automatic.id}/control`, { action: "resume" });
+  const autoCompleted = await wait(automatic.id, ["completed"]);
+  assert.equal(autoCompleted.state.totals.outbound, 12_000_000);
+  assert.equal(autoCompleted.state.totals.inbound, 0);
+  const autoEvents = (
+    await request(`/api/asrs/runs/${automatic.id}/events?limit=5000`)
+  ).rows;
+  assert.ok(autoEvents.some((e: Row) => e.kind === "REFILL_CONFIRMED"));
+  assert.ok(
+    autoEvents
+      .filter((e: Row) =>
+        ["ORDER_OUT", "REFILL_CONFIRMED", "TOTE_RETURN"].includes(e.kind),
+      )
+      .every(
+        (e: Row) =>
+          e.request_id &&
+          e.actor === "integration:ASRS simulated device (temporary)",
+      ),
+  );
+  const autoSnapshot = await request(`/api/asrs/runs/${automatic.id}/snapshot`);
+  assert.ok(
+    autoSnapshot.tasks.every(
+      (task: Row) => task.state === "completed" && task.last_request_id,
+    ),
+  );
+  assert.ok(
+    autoSnapshot.device_actions.some((a: Row) => a.status === "completed"),
+  );
+  const externalRun = await request("/api/asrs/runs", {
+    warehouse_id: warehouse,
+    dataset_id: dataset,
+    execution_mode: "external",
+    supply_stock: {},
+    selection: { mode: "one_date", dates: ["2023-01-03"] },
+    settings: {
+      ...defaultAsrsSettings,
+      axes: [0, 1, 2].map(() => ({ speed: 1e8, acceleration: 1e8 })),
+      picking_seconds: 0,
+      replenishment_lead_seconds: 0,
+    },
+  });
+  await wait(externalRun.id, ["ready"]);
+  const externalKey = await request("/api/manage/keys", {
+    name: "External station",
+    scope: "operate",
+  });
+  const externalPrefix = `/api/v1/asrs/runs/${externalRun.id}`;
+  const externalRequest = async (path: string, value?: Row) => {
+    const response = await fetch(base + externalPrefix + path, {
+      method: value ? "POST" : "GET",
+      headers: {
+        Authorization: `Bearer ${externalKey.token}`,
+        ...(value ? { "Content-Type": "application/json" } : {}),
+      },
+      body: value ? JSON.stringify(value) : undefined,
+    });
+    return { status: response.status, body: (await response.json()) as Row };
+  };
+  await request(`/api/asrs/runs/${externalRun.id}/control`, {
+    action: "resume",
+  });
+  let pickAction: Row | undefined;
+  for (let i = 0; i < 500; i++) {
+    const snapshot = (await externalRequest("/snapshot")).body;
+    const action = snapshot.state.pending_actions[0];
+    if (action?.route.endsWith("confirm-pick")) {
+      pickAction = action;
+      break;
+    }
+    if (action)
+      assert.equal(
+        (await externalRequest(`/${action.route}`, action.body)).status,
+        200,
+      );
+    await delay(5);
+  }
+  assert.ok(pickAction);
+  const pair = await Promise.all([
+    externalRequest(`/${pickAction.route}`, pickAction.body),
+    externalRequest(`/${pickAction.route}`, pickAction.body),
+  ]);
+  assert.equal(pair[0].status, 200);
+  assert.equal(pair[1].status, 200);
+  assert.deepEqual(pair[0].body, pair[1].body);
+  assert.equal(pair[0].body.tote_quantity, "7");
+  assert.equal(
+    (
+      await externalRequest(`/${pickAction.route}`, {
+        ...pickAction.body,
+        request_id: "stale-new-request",
+      })
+    ).status,
+    409,
+  );
+  const supplySnapshot = (await externalRequest("/snapshot")).body;
+  const supplyA = supplySnapshot.supply.find((r: Row) => r.sku === "A");
+  const receiptBody = {
+    request_id: "external-receipt-1",
+    reason: "Confirmed supply receipt",
+    sku: "A",
+    quantity: "5",
+    source_reference: "GR-001",
+    expected_source_revision: supplyA.revision,
+  };
+  const receipt = await externalRequest("/receipts", receiptBody);
+  assert.equal(receipt.status, 200);
+  assert.deepEqual(
+    (await externalRequest("/receipts", receiptBody)).body,
+    receipt.body,
+  );
+  assert.equal(receipt.body.quantity, "5");
+  for (let i = 0; i < 500; i++) {
+    const snapshot = (await externalRequest("/snapshot")).body;
+    if (snapshot.status === "completed") break;
+    const action = snapshot.state.pending_actions[0];
+    if (action)
+      assert.equal(
+        (await externalRequest(`/${action.route}`, action.body)).status,
+        200,
+      );
+    await delay(5);
+  }
+  assert.equal(
+    (await wait(externalRun.id, ["completed"])).state.totals.outbound,
+    3_000_000,
+  );
+  assert.deepEqual(
+    (await externalRequest(`/${pickAction.route}`, pickAction.body)).body,
+    pair[0].body,
+  );
+  const taskCsv = await (
+    await fetch(base + `/api/asrs/runs/${externalRun.id}/tasks.csv`)
+  ).text();
+  assert.ok(
+    taskCsv.includes("last_request_id") && taskCsv.includes("confirmed_micro"),
+  );
+  const stockCsv = await (
+    await fetch(base + `/api/asrs/runs/${externalRun.id}/stock.csv`)
+  ).text();
+  assert.ok(
+    stockCsv.includes("supply") && stockCsv.includes("available_micro"),
   );
   const keys: Row[] = await request("/api/manage/keys");
   assert.ok(
