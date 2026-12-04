@@ -144,15 +144,39 @@ test("known oversize stock reserves a contiguous multi-cell footprint before nor
   );
   assert.equal(new Set(addresses).size, 5);
 });
-test("missing physical data remains unverified, never silently verified", () => {
-  const p = project();
-  p.location_attributes.Z1.oversize_capable = true;
-  p.location_attributes.Z2.oversize_capable = true;
-  const data = native({ project: p, sku_rows: [sku("unknown", 1, 1, 1, {})] });
-  assert.equal(data.validation.unverified_loads, 1);
-  assert.equal(data.validation.physical_fit_verified, false);
-  assert.equal(data.assignments[0].compatibility_status, "UNVERIFIED");
-});
+for (const strategy of ["basic", "abc_affinity"]) {
+  test(`${strategy} leaves SKUs with missing dimensions unassigned`, () => {
+    const p = project();
+    p.location_attributes.Z1.oversize_capable = true;
+    p.location_attributes.Z2.oversize_capable = true;
+    const request = {
+      project: p,
+      settings: { strategy },
+      orders: { baskets: [{ date: "2023-01-01", store: "S", skus: ["A", "B"] }] },
+      sku_rows: [
+        sku("A"),
+        sku("B", 20, 2, 2, { max_item_weight: 1 }),
+        sku("C", 1, 1, 1, { max_item_width: 0.1, max_item_height: 0.1 }),
+        sku("D", 1, 1, 1, {}),
+      ],
+    };
+    const data = native(request);
+    assert.equal(data.summary.assigned_count, 1);
+    assert.equal(data.validation.unassigned_loads, 4);
+    assert.equal(data.validation.passed, true);
+    assert.equal(data.validation.complete, false);
+    for (const row of data.assignments) {
+      if (row.sku === "A") {
+        assert.equal(row.assignment_status, "ASSIGNED");
+      } else {
+        assert.equal(row.assignment_status, "UNASSIGNED_UNVERIFIED_DIMENSIONS");
+        assert.equal(row.occupied_slot_count, 0);
+        assert.deepEqual(row.occupied_storage_location_addresses, []);
+        assert.match(row.compatibility_issues[0], /length, width and height/);
+      }
+    }
+  });
+}
 test("validator rejects overlaps, missing loads, changed quantities and unknown coordinates", () => {
   const request = { project: project(), sku_rows: [sku("A"), sku("B")] };
   const result = native(request);

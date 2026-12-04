@@ -1473,11 +1473,10 @@ export default function App() {
                       </Panel>
                       <div className="subtle-card amber">
                         <TriangleAlert size={20} />
-                        <h3>Unknown is visible.</h3>
+                        <h3>Missing SKU dimensions</h3>
                         <p>
-                          Missing dimensions use conservative stock estimates.
-                          Generated placements remain marked unverified until
-                          physical data is provided.
+                          Stock estimates include SKUs with missing dimensions.
+                          To receive a slot, a SKU needs a length, width and height.
                         </p>
                       </div>
                     </aside>

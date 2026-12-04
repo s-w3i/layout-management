@@ -138,6 +138,7 @@ struct Geometry {
 };
 struct Profile {
   std::string status = "COMPLETE", kind = "STANDARD", missing_type;
+  bool dimensions_known = false;
   bool volumetric = false, weight_disabled = false, enabled = true;
   json missing = json::array(), values = json::object();
   bool exception() const {

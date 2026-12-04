@@ -243,6 +243,8 @@ struct Engine {
     const auto &c = cells[cell];
     const auto &attrs = c.attrs;
     const auto &p = l.profile;
+    if (!p.dimensions_known)
+      return {};
     if (check_occupied && owner[cell] >= 0)
       return {};
     if (check_reservations && reserved_owner[cell] >= 0 &&
@@ -264,11 +266,7 @@ struct Engine {
     if (states[c.rack].weight + l.weight > rackMax + 1e-9 && check_occupied)
       return {};
     int ls = 1, ss = 1;
-    bool completeDimensions = true;
-    for (int i = 0; i < 3; ++i)
-      completeDimensions =
-          completeDimensions && num(l.requirements, PHYSICAL[i]) > 0;
-    if (p.enabled && completeDimensions) {
+    if (p.enabled) {
       auto fp = footprint(l.requirements, attrs, g.levels - c.level + 1,
                           g.slots - c.slot + 1);
       ls = fp.first;
@@ -315,7 +313,7 @@ struct Engine {
     };
     std::vector<Record> records;
     for (int i = 0; i < int(loads.size()); ++i)
-      if (loads[i].profile.reserve()) {
+      if (loads[i].profile.dimensions_known && loads[i].profile.reserve()) {
         Record record{i, 0, {}};
         for (int ci = 0; ci < int(cells.size()); ++ci) {
           auto fp = candidate(i, ci, false, false);
@@ -573,6 +571,11 @@ struct Engine {
     reserve();
     for (int li = 0; li < int(loads.size()); ++li) {
       auto &l = loads[li];
+      if (!l.profile.dimensions_known) {
+        l.failure_status = "UNASSIGNED_UNVERIFIED_DIMENSIONS";
+        l.reason = "Enter the SKU's length, width and height to assign a slot.";
+        continue;
+      }
       std::vector<std::vector<int>> candidates;
       bool sameRack = false;
       for (int ci = 0; ci < int(cells.size()); ++ci) {
@@ -920,6 +923,8 @@ static json pack_affinity(Engine &e, const AffinityData &data) {
                               e.g.racks[a].y - e.g.racks[b].y);
   for (int li : order) {
     auto &load = e.loads[li];
+    if (!load.profile.dimensions_known)
+      continue;
     int sku = data.indices.at(load.sku);
     struct Candidate {
       std::vector<int> fp;

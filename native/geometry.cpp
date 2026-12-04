@@ -352,7 +352,9 @@ json geometry_result(const Geometry &g) {
 
 Profile profile(const json &req, const Geometry &g) {
   Profile p;
-  int dimensions = 0;
+  p.dimensions_known = num(req, PHYSICAL[0]) > 0 &&
+                       num(req, PHYSICAL[1]) > 0 &&
+                       num(req, PHYSICAL[2]) > 0;
   bool all = true;
   std::set<std::string> catalog;
   for (auto &d : g.catalog)
@@ -372,12 +374,10 @@ Profile profile(const json &req, const Geometry &g) {
       p.missing.push_back(PHYSICAL[i]);
     else {
       p.values[PHYSICAL[i]] = v;
-      if (i < 3)
-        ++dimensions;
     }
   }
   p.weight_disabled = req.contains(PHYSICAL[3]) && num(req, PHYSICAL[3]) == 0;
-  if (dimensions == 3) {
+  if (p.dimensions_known) {
     std::array<double, 3> item, slot, machine;
     for (int i = 0; i < 3; ++i) {
       item[i] = num(req, PHYSICAL[i]);
@@ -398,10 +398,10 @@ Profile profile(const json &req, const Geometry &g) {
                  num(req, PHYSICAL[3]) > cap(g.machine, PHYSICAL[3]));
   if (!p.missing.empty()) {
     p.status = "MISSING";
-    if (dimensions != 3 && !weight) {
+    if (!p.dimensions_known && !weight) {
       p.missing_type = "NON_VOLUMETRIC_DATA";
       p.kind = "NON_VOLUMETRIC_DATA";
-    } else if (dimensions != 3) {
+    } else if (!p.dimensions_known) {
       p.missing_type = "UNKNOWN_SIZE";
       p.kind = num(req, PHYSICAL[3]) > num(g.standard, PHYSICAL[3])
                    ? "OVERSIZE_AND_OVERWEIGHT"

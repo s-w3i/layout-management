@@ -319,9 +319,9 @@ export default function HistoricalData(p: Props) {
                       <TriangleAlert size={18} />
                       <p>
                         {count(missing.length)} SKUs have incomplete physical
-                        data. They may still be assigned, but their physical fit
-                        cannot be fully verified. Complete the details below, or
-                        proceed without changes.
+                        data. SKUs missing length, width or height will stay
+                        unassigned. Enter their dimensions below to include them
+                        in the layout.
                       </p>
                     </div>
                     <Table
