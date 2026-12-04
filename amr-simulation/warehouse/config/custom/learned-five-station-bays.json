@@ -1,0 +1,110 @@
+{
+  "world": "learned_dram_five_one_station_bay",
+  "cell_pitch": 1,
+  "layout": [
+    ".................",
+    "..xx.xx..xx.xx...",
+    "..xx.xx..xx.xx...",
+    ".................",
+    "..xx.xx..xx.xx...",
+    "..xx.xx..xx.xx...",
+    ".................",
+    ".................",
+    ".................",
+    ".................",
+    "...g............."
+  ],
+  "robot": {
+    "length": 0.6,
+    "width": 0.45,
+    "height": 0.25,
+    "mass": 12,
+    "wheel_radius": 0.08,
+    "wheel_separation": 0.4,
+    "max_speed": 1.5,
+    "acceleration": 0.6,
+    "braking": 0.6,
+    "max_angular_speed": 0.785,
+    "angular_acceleration": 1.5707963267948966,
+    "angular_braking": 1.5707963267948966,
+    "jack_travel": 0.08,
+    "jack_up_seconds": 2,
+    "jack_down_seconds": 2,
+    "position_tolerance": 0.015,
+    "yaw_tolerance": 0.015,
+    "speed_tolerance": 0.02,
+    "angular_speed_tolerance": 0.03,
+    "control_hz": 50,
+    "heartbeat_timeout": 1,
+    "telemetry_timeout": 0.3,
+    "acceleration_command_fraction": 0.85,
+    "angular_speed_command_fraction": 0.9,
+    "angular_acceleration_command_fraction": 0.7
+  },
+  "rack": {
+    "length": 0.7,
+    "width": 0.7,
+    "leg_width": 0.025,
+    "clearance": 0.34,
+    "plate_thickness": 0.04,
+    "mass": 5
+  },
+  "station": {
+    "capacity": 1,
+    "approach_row": 9,
+    "approach_col": 3,
+    "processing_min_seconds": 5,
+    "processing_max_seconds": 10
+  },
+  "simulation": {
+    "motion_backend": "kinematic",
+    "max_step_size": 0.02,
+    "real_time_factor": 1
+  },
+  "starts": [
+    {
+      "id": "agv_0",
+      "row": 3,
+      "col": 1,
+      "yaw": 0.0
+    },
+    {
+      "id": "agv_1",
+      "row": 3,
+      "col": 4,
+      "yaw": 0.0
+    },
+    {
+      "id": "agv_2",
+      "row": 3,
+      "col": 7,
+      "yaw": 0.0
+    },
+    {
+      "id": "agv_3",
+      "row": 0,
+      "col": 11,
+      "yaw": 0.0
+    },
+    {
+      "id": "agv_4",
+      "row": 6,
+      "col": 16,
+      "yaw": 0.0
+    }
+  ],
+  "park_idle_racks": true,
+  "lanes": [
+    ".................",
+    ".................",
+    ".................",
+    ".................",
+    ".................",
+    ".................",
+    "..<..<<.<..<<.<..",
+    "..>..>>.>..>>.>..",
+    ".v..^..v..^..v..^",
+    ".v..^..v..^..v..^",
+    ".>>.^..>>.^..>>.^"
+  ]
+}

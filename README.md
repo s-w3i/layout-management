@@ -125,3 +125,36 @@ Keep `.data/` when updating or moving the application. To restore the backup whi
 ```bash
 tar -xzf ../layout-generator-data-backup.tar.gz
 ```
+
+## Run the AMR simulation
+
+On Ubuntu 22.04 (x86-64), install the simulator's build dependencies and build
+it from this repository:
+
+```bash
+sudo apt install build-essential cmake curl python3-dev python3-venv \
+  libboost-all-dev libspdlog-dev qtbase5-dev libqt5opengl5-dev liblua5.3-0
+npm run setup:amr
+```
+
+The setup installs Python dependencies and downloads the checksum-verified
+ARGoS beta59 package and supporting libraries. It builds the centralized
+DRAM planner, execution server and ARGoS plugins under `amr-simulation/`.
+The web application does not require a separate DRAM checkout or service.
+
+Start Layout Generator normally, then open **AMR simulation** in the sidebar.
+The bundled **Warehouse 53 · station bays** profile has 53 robot starts,
+396 rack homes and seven stations. Set the fleet size and run duration, then
+start the simulation. The map displays recorded ARGoS poses and rack pickups
+at 1× real time. The run continues if you leave the page. One run can be
+active per application server.
+
+This profile uses seeded rack pickup, station service and return jobs. Published
+warehouse layouts and order history are not inputs to this first integration.
+Run artifacts are written to `.data/amr/<run-id>/results` (or under your configured
+`DATA_DIR`). To audit a completed run from the repository root:
+
+```bash
+RUN_ID=replace-with-your-run-id
+(cd amr-simulation && .venv/bin/python -m warehouse.audit "../.data/amr/$RUN_ID/results")
+```

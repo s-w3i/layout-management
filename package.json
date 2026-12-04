@@ -7,6 +7,7 @@
     "node": ">=22.23.4"
   },
   "scripts": {
+    "setup:amr": "bash amr-simulation/warehouse/setup.sh",
     "build:native": "cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j2",
     "build": "npm run build:native && tsc -p tsconfig.server.json && tsc --noEmit -p tsconfig.json && vite build",
     "start": "node dist-server/server/index.js",

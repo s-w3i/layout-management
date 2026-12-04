@@ -6,6 +6,7 @@ import {
 import { randomUUID, createHash } from "node:crypto";
 import { Storage } from "./storage.js";
 import { management } from "./management.js";
+import { AmrSimulation } from "./amr.js";
 import { AsrsApi } from "./asrs.js";
 import { createReadStream, createWriteStream } from "node:fs";
 import { readFile, mkdir, stat, unlink } from "node:fs/promises";
@@ -36,6 +37,7 @@ if (!Number.isInteger(port) || port < 1 || port > 65535)
   throw new Error("Invalid PORT");
 const asrs = new AsrsApi(storage, data, `http://127.0.0.1:${port}`);
 await asrs.ready;
+const amr = new AmrSimulation(root, data);
 type Job = {
   id: string;
   status: "queued" | "running" | "complete" | "failed" | "cancelled";
@@ -276,6 +278,18 @@ const server = createServer(async (req, res) => {
       )
     ) {
       send(res, 403, { error: "Cross-origin requests are not allowed" });
+      return;
+    }
+    if (url.pathname.startsWith("/api/amr/")) {
+      const route = `${req.method} ${url.pathname}`;
+      if (route === "GET /api/amr/profile") send(res, 200, amr.profile);
+      else if (route === "GET /api/amr/run") send(res, 200, await amr.status());
+      else if (route === "POST /api/amr/run") {
+        const { seconds, agents } = await body(req, 4096);
+        if (stopping) return send(res, 503, { error: "Server is shutting down" });
+        send(res, 202, amr.start(seconds, agents));
+      } else if (route === "POST /api/amr/run/stop") send(res, 200, amr.stop());
+      else send(res, 404, { error: "Unknown AMR endpoint" });
       return;
     }
     if (await asrs.handle(req, res, url, body, send)) return;
@@ -703,7 +717,7 @@ const shutdown = async () => {
     }
   await Promise.all(saves);
   await tail;
-  await asrs.close();
+  await Promise.all([asrs.close(), amr.close()]);
   server.close();
 };
 for (const signal of ["SIGINT", "SIGTERM"] as const)

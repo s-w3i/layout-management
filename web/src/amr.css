@@ -1,0 +1,26 @@
+.amr-panel { display: grid; gap: 1rem; }
+.amr-controls, .amr-metrics, .amr-map {
+  margin: 0;
+  padding: 1rem;
+  background: #fff;
+  border: 1px solid #dbe5ef;
+  border-radius: 12px;
+}
+.amr-controls { display: flex; align-items: end; flex-wrap: wrap; gap: 1rem; }
+.amr-profile { display: grid; gap: .3rem; margin-right: auto; align-self: center; }
+.amr-profile span, .amr-metrics dt, .amr-map figcaption { color: #475569; font-size: .875rem; }
+.amr-controls label { display: grid; gap: .3rem; font-size: .875rem; font-weight: 600; }
+.amr-controls input { width: 7rem; }
+.amr-controls input, .amr-controls button { min-height: 44px; }
+.amr-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: .75rem; }
+.amr-metrics dd { margin: .3rem 0 0; font-weight: 650; font-variant-numeric: tabular-nums; }
+.amr-map svg { display: block; width: 100%; max-height: 66vh; background: #f8fafc; }
+.amr-map figcaption { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: .75rem; }
+.amr-map figcaption span { display: flex; gap: .35rem; align-items: center; }
+.amr-map i { width: .75rem; height: .75rem; border-radius: 2px; background: var(--amr-color); }
+.amr-map svg :is(.amr-rack, .amr-station, .amr-wall, .amr-robot, .amr-loaded) { fill: var(--amr-color); }
+.amr-rack { --amr-color: #94a3b8; }
+.amr-station { --amr-color: #0f766e; }
+.amr-wall { --amr-color: #334155; }
+.amr-robot { --amr-color: #1d4ed8; }
+.amr-loaded { --amr-color: #f59e0b; }

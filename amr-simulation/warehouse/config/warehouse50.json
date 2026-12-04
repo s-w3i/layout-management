@@ -1,0 +1,377 @@
+{
+  "world": "warehouse_40x20_50",
+  "cell_pitch": 1.0,
+  "layout": [
+    "x........................................",
+    "x.xx.xx..x.xx.xx.xx.xx.xx................",
+    "x.xx.xx.xx.xx.xx.xx.xx.xx.xxxxxxxxxxxxxxx",
+    "x........................................",
+    "x.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.",
+    "x.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.",
+    "x.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.",
+    "x.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.",
+    "x.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.",
+    "x.xx.xx..x.xx.xx.xx.xx.x..xx.xx.x..xx.xx.",
+    "x.xx.xx..x.xx.xx.xx.xx.x..xx.xx.x..xx.xx.",
+    "x........................................",
+    "x.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.",
+    "x.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.",
+    "x.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.",
+    "x.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.",
+    "x.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.",
+    "x.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.xx.",
+    ".........................................",
+    ".........................................",
+    "..g.....g....g.....g.....g....g.......g.."
+  ],
+  "robot": {
+    "length": 0.6,
+    "width": 0.45,
+    "height": 0.25,
+    "mass": 12.0,
+    "wheel_radius": 0.08,
+    "wheel_separation": 0.4,
+    "max_speed": 1.5,
+    "acceleration": 0.6,
+    "braking": 0.6,
+    "max_angular_speed": 0.785,
+    "angular_acceleration": 1.5707963267948966,
+    "angular_braking": 1.5707963267948966,
+    "jack_travel": 0.08,
+    "jack_up_seconds": 2.0,
+    "jack_down_seconds": 2.0,
+    "position_tolerance": 0.015,
+    "yaw_tolerance": 0.015,
+    "speed_tolerance": 0.02,
+    "angular_speed_tolerance": 0.03,
+    "control_hz": 50.0,
+    "heartbeat_timeout": 1.0,
+    "telemetry_timeout": 0.3,
+    "acceleration_command_fraction": 0.85,
+    "angular_speed_command_fraction": 0.9,
+    "angular_acceleration_command_fraction": 0.7
+  },
+  "rack": {
+    "length": 0.7,
+    "width": 0.7,
+    "leg_width": 0.025,
+    "clearance": 0.34,
+    "plate_thickness": 0.04,
+    "mass": 5.0
+  },
+  "station": {
+    "capacity": 1,
+    "approach_row": 19,
+    "approach_col": 2,
+    "processing_min_seconds": 5.0,
+    "processing_max_seconds": 10.0
+  },
+  "simulation": {
+    "motion_backend": "kinematic",
+    "max_step_size": 0.02,
+    "real_time_factor": 1.0
+  },
+  "starts": [
+    {
+      "id": "agv_0",
+      "row": 7,
+      "col": 19,
+      "yaw": 3.141592653589793
+    },
+    {
+      "id": "agv_1",
+      "row": 8,
+      "col": 10,
+      "yaw": 3.141592653589793
+    },
+    {
+      "id": "agv_2",
+      "row": 5,
+      "col": 28,
+      "yaw": 3.141592653589793
+    },
+    {
+      "id": "agv_3",
+      "row": 3,
+      "col": 2,
+      "yaw": 0.0
+    },
+    {
+      "id": "agv_4",
+      "row": 19,
+      "col": 39,
+      "yaw": 1.5707963267948966
+    },
+    {
+      "id": "agv_5",
+      "row": 8,
+      "col": 31,
+      "yaw": 3.141592653589793
+    },
+    {
+      "id": "agv_6",
+      "row": 12,
+      "col": 7,
+      "yaw": 3.141592653589793
+    },
+    {
+      "id": "agv_7",
+      "row": 7,
+      "col": 10,
+      "yaw": -1.5707963267948966
+    },
+    {
+      "id": "agv_8",
+      "row": 19,
+      "col": 7,
+      "yaw": 0.0
+    },
+    {
+      "id": "agv_9",
+      "row": 0,
+      "col": 16,
+      "yaw": 0.0
+    },
+    {
+      "id": "agv_10",
+      "row": 3,
+      "col": 40,
+      "yaw": -1.5707963267948966
+    },
+    {
+      "id": "agv_11",
+      "row": 1,
+      "col": 38,
+      "yaw": -1.5707963267948966
+    },
+    {
+      "id": "agv_12",
+      "row": 6,
+      "col": 19,
+      "yaw": 0.0
+    },
+    {
+      "id": "agv_13",
+      "row": 0,
+      "col": 12,
+      "yaw": -1.5707963267948966
+    },
+    {
+      "id": "agv_14",
+      "row": 11,
+      "col": 27,
+      "yaw": -1.5707963267948966
+    },
+    {
+      "id": "agv_15",
+      "row": 11,
+      "col": 19,
+      "yaw": 3.141592653589793
+    },
+    {
+      "id": "agv_16",
+      "row": 6,
+      "col": 13,
+      "yaw": -1.5707963267948966
+    },
+    {
+      "id": "agv_17",
+      "row": 7,
+      "col": 16,
+      "yaw": -1.5707963267948966
+    },
+    {
+      "id": "agv_18",
+      "row": 4,
+      "col": 31,
+      "yaw": 3.141592653589793
+    },
+    {
+      "id": "agv_19",
+      "row": 11,
+      "col": 28,
+      "yaw": -1.5707963267948966
+    },
+    {
+      "id": "agv_20",
+      "row": 8,
+      "col": 37,
+      "yaw": 1.5707963267948966
+    },
+    {
+      "id": "agv_21",
+      "row": 15,
+      "col": 37,
+      "yaw": 1.5707963267948966
+    },
+    {
+      "id": "agv_22",
+      "row": 0,
+      "col": 7,
+      "yaw": 1.5707963267948966
+    },
+    {
+      "id": "agv_23",
+      "row": 18,
+      "col": 15,
+      "yaw": 3.141592653589793
+    },
+    {
+      "id": "agv_24",
+      "row": 2,
+      "col": 7,
+      "yaw": -1.5707963267948966
+    },
+    {
+      "id": "agv_25",
+      "row": 1,
+      "col": 26,
+      "yaw": 0.0
+    },
+    {
+      "id": "agv_26",
+      "row": 9,
+      "col": 25,
+      "yaw": 1.5707963267948966
+    },
+    {
+      "id": "agv_27",
+      "row": 18,
+      "col": 6,
+      "yaw": 0.0
+    },
+    {
+      "id": "agv_28",
+      "row": 7,
+      "col": 25,
+      "yaw": 3.141592653589793
+    },
+    {
+      "id": "agv_29",
+      "row": 9,
+      "col": 24,
+      "yaw": 3.141592653589793
+    },
+    {
+      "id": "agv_30",
+      "row": 1,
+      "col": 32,
+      "yaw": 1.5707963267948966
+    },
+    {
+      "id": "agv_31",
+      "row": 13,
+      "col": 13,
+      "yaw": 1.5707963267948966
+    },
+    {
+      "id": "agv_32",
+      "row": 5,
+      "col": 7,
+      "yaw": 0.0
+    },
+    {
+      "id": "agv_33",
+      "row": 19,
+      "col": 30,
+      "yaw": 1.5707963267948966
+    },
+    {
+      "id": "agv_34",
+      "row": 17,
+      "col": 28,
+      "yaw": 0.0
+    },
+    {
+      "id": "agv_35",
+      "row": 11,
+      "col": 6,
+      "yaw": 3.141592653589793
+    },
+    {
+      "id": "agv_36",
+      "row": 18,
+      "col": 13,
+      "yaw": 0.0
+    },
+    {
+      "id": "agv_37",
+      "row": 11,
+      "col": 31,
+      "yaw": 3.141592653589793
+    },
+    {
+      "id": "agv_38",
+      "row": 3,
+      "col": 13,
+      "yaw": 3.141592653589793
+    },
+    {
+      "id": "agv_39",
+      "row": 13,
+      "col": 10,
+      "yaw": 0.0
+    },
+    {
+      "id": "agv_40",
+      "row": 0,
+      "col": 21,
+      "yaw": 1.5707963267948966
+    },
+    {
+      "id": "agv_41",
+      "row": 8,
+      "col": 4,
+      "yaw": 1.5707963267948966
+    },
+    {
+      "id": "agv_42",
+      "row": 19,
+      "col": 19,
+      "yaw": 1.5707963267948966
+    },
+    {
+      "id": "agv_43",
+      "row": 0,
+      "col": 39,
+      "yaw": -1.5707963267948966
+    },
+    {
+      "id": "agv_44",
+      "row": 17,
+      "col": 7,
+      "yaw": 1.5707963267948966
+    },
+    {
+      "id": "agv_45",
+      "row": 19,
+      "col": 22,
+      "yaw": -1.5707963267948966
+    },
+    {
+      "id": "agv_46",
+      "row": 19,
+      "col": 38,
+      "yaw": 0.0
+    },
+    {
+      "id": "agv_47",
+      "row": 1,
+      "col": 37,
+      "yaw": -1.5707963267948966
+    },
+    {
+      "id": "agv_48",
+      "row": 0,
+      "col": 2,
+      "yaw": -1.5707963267948966
+    },
+    {
+      "id": "agv_49",
+      "row": 20,
+      "col": 33,
+      "yaw": 0.0
+    }
+  ],
+  "park_idle_racks": true
+}

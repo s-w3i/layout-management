@@ -8,3 +8,8 @@ tests/.oracle/
 reports/
 __pycache__/
 *.py[cod]
+
+/amr-simulation/.deps/
+/amr-simulation/.venv/
+/amr-simulation/results/
+/amr-simulation/warehouse/_dram*.so

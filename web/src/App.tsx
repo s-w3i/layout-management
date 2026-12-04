@@ -42,6 +42,7 @@ import { WarehouseStep } from "./WarehouseStep";
 import LayoutViewer from "./LayoutViewer";
 import InventoryOperations from "./InventoryOperations";
 import DataManagement from "./DataManagement";
+import AmrSimulation from "./AmrSimulation";
 import AsrsSimulation from "./AsrsSimulation";
 import HistoricalData from "./HistoricalData";
 import {
@@ -181,6 +182,10 @@ export default function App() {
   const [operationsOpened, setOperationsOpened] = useState(false);
   const [simulationOpened, setSimulationOpened] = useState(false);
   useEffect(() => {
+    if (ready && new URLSearchParams(window.location.search).has("amr")) {
+      setArea("amr");
+      return;
+    }
     if (
       ready &&
       new URLSearchParams(window.location.search).has("simulation")
@@ -854,6 +859,19 @@ export default function App() {
         <nav className="operations-nav" aria-label="Inventory tools">
           <button
             type="button"
+            className={`step-link ${area === "amr" ? "current" : ""}`}
+            aria-pressed={area === "amr"}
+            onClick={() => {
+              setArea("amr");
+              setError("");
+              setTimeout(() => titleRef.current?.focus(), 0);
+            }}
+          >
+            <span className="step-number"><Activity size={17} aria-hidden="true" /></span>
+            <span><strong>AMR simulation</strong><small>Robot and rack movement</small></span>
+          </button>
+          <button
+            type="button"
             aria-label="ASRS simulation"
             title="ASRS simulation"
             className={`step-link ${area === "simulation" ? "current" : ""}`}
@@ -920,7 +938,9 @@ export default function App() {
             <span>Workspace</span>
             <span>/</span>
             <strong>
-              {area === "simulation"
+              {area === "amr"
+                ? "AMR simulation"
+                : area === "simulation"
                 ? "ASRS simulation"
                 : area === "management"
                   ? "Data & inventory"
@@ -984,7 +1004,7 @@ export default function App() {
             className={`page-intro ${area === "simulation" ? "simulation-intro" : ""}`}
           >
             <div>
-              <div className="eyebrow">
+              {area !== "amr" && <div className="eyebrow">
                 {area === "history" ? (
                   "HISTORICAL DATA & ANALYSIS"
                 ) : area === "simulation" ? (
@@ -999,9 +1019,11 @@ export default function App() {
                     <span>/ 04</span>
                   </>
                 )}
-              </div>
+              </div>}
               <h1 ref={titleRef} tabIndex={-1}>
-                {area === "history"
+                {area === "amr"
+                  ? "AMR simulation"
+                  : area === "history"
                   ? historyNames[historyView]
                   : area === "simulation"
                     ? "ASRS simulation"
@@ -1011,7 +1033,7 @@ export default function App() {
                         ? "Inspect inventory. Test position changes."
                         : headings[step][0]}
               </h1>
-              <p>
+              {area !== "amr" && <p>
                 {area === "history"
                   ? "Prepare historical demand, explore SKU relationships and resolve missing data before warehouse generation."
                   : area === "simulation"
@@ -1021,9 +1043,9 @@ export default function App() {
                       : area === "operations"
                         ? "Locate stock, estimate handling-unit movements and try validated swaps in a separate scenario."
                         : headings[step][1]}
-              </p>
+              </p>}
             </div>
-            {area !== "simulation" && area !== "history" && (
+            {area !== "amr" && area !== "simulation" && area !== "history" && (
               <div className="intro-right">
                 <Badge tone={w.result ? "green" : ""}>
                   {w.result ? (
@@ -2247,6 +2269,7 @@ export default function App() {
                 )}
               </>
             )}
+            {area === "amr" && <AmrSimulation />}
             <div hidden={area !== "simulation"}>
               {simulationOpened && (
                 <AsrsSimulation
