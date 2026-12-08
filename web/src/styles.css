@@ -1023,6 +1023,50 @@ details > .form-grid {
   height: 15px;
   flex: none;
 }
+.zone-custom-attributes {
+  grid-column: 1/-1;
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.zone-custom-attributes p {
+  font-size: 11px;
+  line-height: 1.5;
+  margin: 6px 0 10px;
+}
+.zone-attribute-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.zone-attribute-row .checkbox-row {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.zone-attribute-row small {
+  display: block;
+  color: #5e6673;
+}
+.zone-attribute-row .icon-button {
+  flex: none;
+  width: 44px;
+  height: 44px;
+}
+.zone-attribute-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0 12px;
+}
+.zone-attribute-actions .button {
+  min-height: 44px;
+}
+.zone-attribute-actions a {
+  font-size: 11px;
+  color: var(--primary);
+}
 .step-columns {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 300px;

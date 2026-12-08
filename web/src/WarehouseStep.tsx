@@ -12,19 +12,23 @@ import {
   Trash2,
   Download,
 } from "lucide-react";
-import type { Row } from "../../shared/model";
+import { physicalKeys, type Row } from "../../shared/model";
 import { MapCanvas } from "./MapCanvas";
+import { LayoutAttributes, LocationAttributeValues } from "./WarehouseAttributes";
 import { Field, Panel, UploadButton, count } from "./components";
 import { syncBuffers, standard } from "./warehouse";
 import { download } from "./api";
 import {
   addLane,
   deleteLane,
+  exportGridAttributes,
   laneDirections,
   lanePair,
   setLaneDirection,
   zoneId,
   numericDraft,
+  oversizeStorage,
+  writeLocationValue,
   validateGrid,
   type LaneDirection,
 } from "../../shared/editor";
@@ -249,6 +253,12 @@ export function WarehouseStep({
     }
   };
   const zoneAttrs = project.location_attributes?.[zone] ?? {};
+  const customAttributes = (project.attribute_catalog ?? []).filter(
+    (definition: Row) =>
+      definition.value_type === "boolean" && !physicalKeys.includes(definition.key),
+  );
+  if (geometry?.racks?.length && !customAttributes.some((definition: Row) => definition.key === oversizeStorage.key))
+    customAttributes.push(oversizeStorage);
   const envelope = { ...standard, ...project.warehouse_storage_defaults },
     systemType = project.storage_layout.system_type ?? "AMR";
   const machine =
@@ -628,6 +638,12 @@ export function WarehouseStep({
             Zones
           </button>
           <button
+            className={tab === "attributes" ? "selected" : ""}
+            onClick={() => setTab("attributes")}
+          >
+            Layout attributes
+          </button>
+          <button
             className={tab === "grid" ? "selected" : ""}
             onClick={() => setTab("grid")}
           >
@@ -840,19 +856,6 @@ export function WarehouseStep({
               }{" "}
               racks in this zone
             </p>
-            {(project.attribute_catalog ?? [])
-              .filter((d: Row) => d.value_type === "boolean")
-              .map((d: Row) => (
-                <label className="checkbox-row" key={d.key}>
-                  <input
-                    type="checkbox"
-                    checked={Boolean(zoneAttrs[d.key])}
-                    onChange={(e) => editZone({ [d.key]: e.target.checked })}
-                  />
-                  <span>{d.label}</span>
-                </label>
-              ))}
-            <div className="config-divider" />
             {["length", "width", "height", "weight"].map((k) => (
               <Field
                 key={k}
@@ -876,20 +879,61 @@ export function WarehouseStep({
               <PaintBucket size={15} />
               Paint rack membership
             </button>
+            {customAttributes
+              .filter((attribute: Row) => attribute.enabled !== false)
+              .map((attribute: Row) => (
+                <Field key={attribute.key} label={attribute.label || attribute.key}>
+                  <select
+                    value={zoneAttrs[attribute.key] == null ? "" : String(zoneAttrs[attribute.key])}
+                    onChange={(event) => {
+                      try {
+                        const value = event.target.value;
+                        commit(writeLocationValue(
+                          project, [zoneId(zone)], attribute.key,
+                          value === "" ? undefined : value === "true",
+                        ));
+                      } catch (error) {
+                        onError((error as Error).message);
+                      }
+                    }}
+                  >
+                    <option value="">Unset</option>
+                    <option value="true">Yes</option>
+                    <option value="false">No</option>
+                  </select>
+                </Field>
+              ))}
+            <LocationAttributeValues
+              project={project}
+              geometry={geometry}
+              zones={zones}
+              definitions={customAttributes}
+              onChange={commit}
+            />
             <details>
               <summary>Advanced inherited attributes</summary>
               <p className="muted">
-                Configure zone / aisle / bay / level / cell paths in the grid
-                JSON. Export, edit and re-import to preserve local overrides.
+                Export the grid with its attribute definitions, active rules,
+                and location overrides.
               </p>
               <button
                 className="button"
-                onClick={() => download("warehouse.grid.json", project)}
+                onClick={() => download("warehouse.grid.json", exportGridAttributes(project))}
               >
                 Export grid JSON
               </button>
             </details>
           </>
+        )}
+        {tab === "attributes" && (
+          <LayoutAttributes
+            project={project}
+            definitions={customAttributes}
+            onChange={commit}
+            onImport={(file) => onImport(file, "attributes")}
+            onConfigure={() => setTab("zones")}
+            disabled={disabled}
+          />
         )}
         {tab === "grid" && (
           <>
@@ -962,7 +1006,7 @@ export function WarehouseStep({
             />
             <button
               className="button full-width"
-              onClick={() => download("warehouse.grid.json", project)}
+              onClick={() => download("warehouse.grid.json", exportGridAttributes(project))}
             >
               <Download size={15} />
               Export grid JSON

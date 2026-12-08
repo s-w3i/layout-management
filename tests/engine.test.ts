@@ -7,6 +7,14 @@ import {
   csvString,
   type Row,
 } from "../shared/model.js";
+import {
+  discoverZoneAttributes,
+  exportGridAttributes,
+  importDesktopAttributeCatalog,
+  removeZoneAttribute,
+  resolveLocationValue,
+  writeLocationValue,
+} from "../shared/editor.js";
 
 import { physical, project, sku, native } from "./fixtures.js";
 test("route validation requires an AMR round trip without passing through another rack", () => {
@@ -105,6 +113,42 @@ test("unconfigured SKU flags do not invent map constraints", () => {
     sku_rows: [sku("A", 1, 1, 1, { ...physical, tablet: true })],
   });
   assert.equal(data.summary.assigned_count, 1);
+});
+test("CSV rules constrain placement, inherit local values, and stay disabled after deletion and reimport", () => {
+  const freshImport = importDesktopAttributeCatalog({ active_sku_attributes: [] });
+  assert.deepEqual(freshImport.attribute_catalog.map((d: Row) => d.key), Object.keys(physical));
+  const requirements = { A: { ...physical, fragile_only: true } };
+  const p = discoverZoneAttributes(project(2), requirements, "sku.csv");
+  const sku_rows = [sku("A", 1, 1, 1, { ...physical, fragile_only: true })];
+  assert.throws(() => removeZoneAttribute(p, "max_item_length"), /cannot be deleted/);
+  assert.throws(() => removeZoneAttribute(p, "oversize_capable"), /cannot be deleted/);
+  assert.equal(native({ project: p, sku_rows }).summary.assigned_count, 0);
+
+  const zoned = writeLocationValue(p, ["Z1", "Z2"], "fragile_only", true);
+  const restricted = writeLocationValue(zoned, ["Z1/A01"], "fragile_only", false);
+  assert.deepEqual(resolveLocationValue(restricted, "Z1/A01/B-G1_0", "fragile_only"), {
+    value: false, source: "Z1/A01",
+  });
+  const cleared = writeLocationValue(restricted, ["Z1/A01"], "fragile_only", undefined);
+  assert.deepEqual(resolveLocationValue(cleared, "Z1/A01/B-G1_0", "fragile_only"), {
+    value: true, source: "Z1",
+  });
+  const assigned = native({ project: restricted, sku_rows });
+  assert.equal(assigned.assignments[0].zone_id, "Z2");
+
+  const deleted = removeZoneAttribute(restricted, "fragile_only");
+  assert.equal(deleted.location_attributes.Z2.fragile_only, undefined);
+  assert.equal(deleted.location_attributes["Z1/A01"].fragile_only, undefined);
+  assert.equal(restricted.location_attributes.Z2.fragile_only, true);
+  const reimported = discoverZoneAttributes(deleted, requirements, "sku.csv");
+  assert.equal(reimported.attribute_catalog.find((d: Row) => d.key === "fragile_only").enabled, false);
+  assert.equal(native({ project: reimported, sku_rows }).summary.assigned_count, 1);
+
+  const desktop = exportGridAttributes(restricted);
+  delete desktop.attribute_catalog;
+  const restored = importDesktopAttributeCatalog(desktop);
+  assert.equal(restored.attribute_catalog.find((d: Row) => d.key === "fragile_only").enabled, true);
+  assert.equal(native({ project: restored, sku_rows }).assignments[0].zone_id, "Z2");
 });
 test("known oversize stock reserves a contiguous multi-cell footprint before normal stock", () => {
   const p = project(2, 2, 2);

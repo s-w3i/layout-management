@@ -61,6 +61,8 @@ struct Engine {
       auto key = text(definition, "key");
       if (!flag(definition, "enabled", true))
         configured.erase(key);
+      else if (text(definition, "value_type") == "boolean")
+        configured.insert(key);
     }
     auto rows = array(request, "sku_rows");
     if (rows.empty())
@@ -612,7 +614,8 @@ struct Engine {
         for (int ci = 0; ci < int(cells.size()); ++ci)
           if (owner[ci] < 0) {
             free = true;
-            temperature = temperature || !l.requirements.contains("chilled") ||
+            temperature = temperature || !configured.count("chilled") ||
+                          !l.requirements.contains("chilled") ||
                           flag(cells[ci].attrs, "chilled") ==
                               flag(l.requirements, "chilled");
             oversize = oversize || flag(cells[ci].attrs, "oversize_capable");

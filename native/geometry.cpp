@@ -312,6 +312,7 @@ json geometry_result(const Geometry &g) {
                      {"endpoint", r.endpoint},
                      {"zone", r.zone},
                      {"aisle", r.aisle},
+                     {"bay", r.bay},
                      {"x", r.x},
                      {"y", r.y},
                      {"distance", std::isfinite(r.distance) ? json(r.distance)

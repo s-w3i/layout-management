@@ -350,6 +350,17 @@ const server = createServer(async (req, res) => {
       }
       return;
     }
+    if (req.method === "GET" && url.pathname === "/api/examples/sku-attributes.csv") {
+      const file = resolve(root, "resources/data/medicine_sku_attributes.csv");
+      await stat(file);
+      res.writeHead(200, {
+        "Content-Type": "text/csv; charset=utf-8",
+        "Content-Disposition": 'attachment; filename="medicine_sku_attributes.csv"',
+        "X-Content-Type-Options": "nosniff",
+      });
+      await pipeline(createReadStream(file), res);
+      return;
+    }
     if (req.method === "GET" && url.pathname.startsWith("/api/examples/")) {
       send(res, 200, await example(url.pathname.split("/").at(-1)!));
       return;

@@ -1,5 +1,5 @@
-import type { Row } from "../../shared/model.js";
-import { validateGrid } from "../../shared/editor.js";
+import { physicalKeys, type Row } from "../../shared/model.js";
+import { physicalAttribute, validateGrid } from "../../shared/editor.js";
 export const standard = {
   max_item_length: 1.9,
   max_item_width: 0.5,
@@ -26,30 +26,8 @@ export function newProject(): Row {
     },
     markers: [],
     zone_assignments: {},
-    location_attributes: {
-      Z01: { ...standard, chilled: false, oversize_capable: false },
-    },
-    attribute_catalog: [
-      ...Object.keys(standard).map((key) => ({
-        key,
-        label: key.replace("max_item_", ""),
-        value_type: "number",
-        match_rule: "capacity",
-        unit: key.endsWith("weight") ? "kg" : "m",
-      })),
-      {
-        key: "chilled",
-        label: "Chilled",
-        value_type: "boolean",
-        match_rule: "exact",
-      },
-      {
-        key: "oversize_capable",
-        label: "Oversize capable",
-        value_type: "boolean",
-        match_rule: "exact",
-      },
-    ],
+    location_attributes: { Z01: { ...standard } },
+    attribute_catalog: physicalKeys.map(physicalAttribute),
     storage_layout: {
       system_type: "AMR",
       handling_unit_type: "AMR shelf",
@@ -144,30 +122,5 @@ export function syncBuffers(project: Row): Row {
         }
     }
   p.storage_layout = s;
-  return p;
-}
-export function augmentCatalog(
-  project: Row,
-  attributes: Record<string, Row>,
-): Row {
-  const p = structuredClone(project),
-    known = new Set((p.attribute_catalog ?? []).map((d: Row) => d.key));
-  for (const req of Object.values(attributes))
-    for (const [key, value] of Object.entries(req))
-      if (!known.has(key)) {
-        p.attribute_catalog ??= [];
-        p.attribute_catalog.push({
-          key,
-          label: key.replaceAll("_", " "),
-          value_type: typeof value === "boolean" ? "boolean" : "number",
-          match_rule: typeof value === "boolean" ? "exact" : "capacity",
-          unit: key.endsWith("weight")
-            ? "kg"
-            : typeof value === "number"
-              ? "m"
-              : "",
-        });
-        known.add(key);
-      }
   return p;
 }

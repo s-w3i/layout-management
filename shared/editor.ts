@@ -1,4 +1,4 @@
-import type { Row } from "./model.js";
+import { physicalKeys, type Row } from "./model.js";
 
 export type LaneDirection = "both" | "forward" | "reverse";
 const samePoint = (a: Row, b: Row) => a.column === b.column && a.row === b.row;
@@ -95,6 +95,140 @@ export function zoneId(value: string): string {
       "Use a nonempty zone ID without slashes or control characters",
     );
   return id;
+}
+export const oversizeStorage = {
+  key: "oversize_capable",
+  label: "Oversize-capable storage",
+  value_type: "boolean",
+  match_rule: "exact",
+  enabled: true,
+};
+
+export const physicalAttribute = (key: string) => ({
+  key,
+  label: `Maximum item ${key.replace("max_item_", "")}`,
+  value_type: "number",
+  match_rule: "capacity",
+  unit: key.endsWith("weight") ? "kg" : "m",
+});
+
+export function discoverZoneAttributes(
+  project: Row,
+  requirements: Record<string, Row>,
+  fileName: string,
+): Row {
+  const keys = new Set(Object.values(requirements).flatMap(Object.keys));
+  const catalog = new Map<string, Row>(
+    (project.attribute_catalog ?? []).map((definition: Row) => [
+      definition.key,
+      definition.source === "sku_csv" && !keys.has(definition.key)
+        ? { ...definition, enabled: false }
+        : definition,
+    ]),
+  );
+  for (const key of keys) {
+    if (key === "oversize" || key === oversizeStorage.key) continue;
+    const existing = catalog.get(key);
+    const physical = physicalKeys.includes(key);
+    catalog.set(key, {
+      ...(physical ? physicalAttribute(key) : {
+        key,
+        label: key.split("_").map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join(" "),
+        value_type: "boolean",
+        match_rule: "exact",
+      }),
+      ...existing,
+      ...(!physical && { source: "sku_csv" }),
+    });
+  }
+  catalog.set(oversizeStorage.key, oversizeStorage);
+  return {
+    ...project,
+    attribute_catalog: [...catalog.values()],
+    sku_attribute_source: fileName,
+  };
+}
+
+export function importDesktopAttributeCatalog(project: Row): Row {
+  if (!Array.isArray(project.active_sku_attributes)) return project;
+  const summary = project.sku_attribute_summary?.attributes ?? {};
+  const existing = new Map<string, Row>(
+    (project.attribute_catalog ?? []).map((definition: Row) => [definition.key, definition]),
+  );
+  for (const [key, definition] of Object.entries<Row>(summary)) {
+    if (existing.has(key) || definition.derived || key === oversizeStorage.key) continue;
+    const physical = physicalKeys.includes(key);
+    if (!physical && definition.value_type !== "boolean") continue;
+    existing.set(key, {
+      ...definition, key,
+      enabled: physical || project.active_sku_attributes.includes(key),
+      ...(!physical && { source: "sku_csv" }),
+    });
+  }
+  for (const key of physicalKeys)
+    if (!existing.has(key)) existing.set(key, physicalAttribute(key));
+  if (project.sku_attribute_source || Object.keys(summary).length)
+    existing.set(oversizeStorage.key, oversizeStorage);
+  return { ...project, attribute_catalog: [...existing.values()] };
+}
+
+export function exportGridAttributes(project: Row): Row {
+  const catalog = (project.attribute_catalog ?? []) as Row[];
+  const previous = project.sku_attribute_summary?.attributes ?? {};
+  const attributes = Object.fromEntries(catalog
+    .filter((definition) => definition.key !== oversizeStorage.key)
+    .map((definition) => [
+      definition.key,
+      { ...previous[definition.key], ...definition },
+    ]));
+  return {
+    ...project,
+    active_sku_attributes: Object.keys(attributes).filter((key) => attributes[key].enabled !== false),
+    sku_attribute_summary: {
+      ...project.sku_attribute_summary,
+      attributes: {
+        ...Object.fromEntries(Object.entries<Row>(previous).filter(([, definition]) => definition.derived)),
+        ...attributes,
+      },
+    },
+  };
+}
+
+export function removeZoneAttribute(project: Row, key: string): Row {
+  if (physicalKeys.includes(key) || key === oversizeStorage.key)
+    throw new Error("Built-in storage fields cannot be deleted.");
+  const next = structuredClone(project);
+  next.attribute_catalog = (next.attribute_catalog ?? []).flatMap((definition: Row) =>
+    definition.key !== key ? [definition]
+      : definition.source === "sku_csv" ? [{ ...definition, enabled: false }] : [],
+  );
+  for (const attributes of Object.values<Row>(next.location_attributes ?? {}))
+    delete attributes[key];
+  if (next.warehouse_storage_defaults)
+    delete next.warehouse_storage_defaults[key];
+  return next;
+}
+
+export function writeLocationValue(
+  project: Row, paths: string[], key: string, value: number | boolean | undefined,
+): Row {
+  const locations: Record<string, Row> = Object.assign(
+    Object.create(null), project.location_attributes,
+  );
+  for (const path of paths) {
+    const local = { ...locations[path], [key]: value };
+    if (value === undefined) delete local[key];
+    locations[path] = local;
+  }
+  return { ...project, location_attributes: locations };
+}
+
+export function resolveLocationValue(project: Row, path: string, key: string) {
+  for (let prefix = path; prefix; prefix = prefix.slice(0, Math.max(0, prefix.lastIndexOf("/")))) {
+    const local = project.location_attributes?.[prefix];
+    if (local && Object.hasOwn(local, key)) return { value: local[key], source: prefix };
+  }
+  return { value: undefined, source: "" };
 }
 export function stockGeometryKey(project: Row): string {
   const s = project.storage_layout ?? {};

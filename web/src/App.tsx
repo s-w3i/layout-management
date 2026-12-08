@@ -37,7 +37,7 @@ import {
   type Settings,
 } from "../../shared/model";
 import { api, engine, upload, download } from "./api";
-import { augmentCatalog, newProject, syncBuffers } from "./warehouse";
+import { newProject, syncBuffers } from "./warehouse";
 import { WarehouseStep } from "./WarehouseStep";
 import LayoutViewer from "./LayoutViewer";
 import InventoryOperations from "./InventoryOperations";
@@ -51,7 +51,11 @@ import {
   preparationKey,
 } from "../../shared/preparation";
 import { dateRangeError } from "../../shared/dates";
-import { stockGeometryKey } from "../../shared/editor";
+import {
+  discoverZoneAttributes,
+  importDesktopAttributeCatalog,
+  stockGeometryKey,
+} from "../../shared/editor";
 import {
   demandFilters,
   inventoryFilters,
@@ -276,7 +280,6 @@ export default function App() {
           ...saved,
           settings: { ...defaultSettings, ...saved.settings },
         } as Workspace);
-      else setWorkspace(exampleWorkspace(await api("/api/examples/amr")));
       setReady(true);
     })().catch((e) => {
       setError(e.message);
@@ -523,7 +526,7 @@ export default function App() {
                   result.data.machine_carrying_capacity ??
                   newProject().machine_carrying_capacity,
               });
-        changeProject(project);
+        changeProject(importDesktopAttributeCatalog(project));
         setSelected("");
       }
       if (kind === "orders")
@@ -562,7 +565,7 @@ export default function App() {
         patch({
           velocity: applySkuAttributes(w.velocity, result.attributes),
           attributes: result.attributes,
-          project: augmentCatalog(w.project, result.attributes),
+          project: discoverZoneAttributes(w.project, result.attributes, file.name),
           stockStale: true,
           result: null,
         });
@@ -2450,6 +2453,15 @@ export default function App() {
               }}
             >
               Open AMR example
+            </button>
+            <button
+              className="button"
+              onClick={() => {
+                setHelp(false);
+                openExample("asrs");
+              }}
+            >
+              Open ASRS example
             </button>
             <button className="button primary" onClick={() => setHelp(false)}>
               Back to workspace
