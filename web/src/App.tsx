@@ -37,7 +37,11 @@ import {
   type Settings,
 } from "../../shared/model";
 import { api, engine, upload, download } from "./api";
-import { newProject, syncBuffers } from "./warehouse";
+import { hierarchyErrors } from "../../shared/attributeHierarchy";
+import { importPlanningGrid, newProject, restorePlanningAttributes } from "./warehouse";
+import { LayoutAttributes } from "./WarehouseAttributes";
+import { StockSizing, rackTotal } from "./StockSizing";
+import { StorageSettings } from "./StorageSettings";
 import { WarehouseStep } from "./WarehouseStep";
 import LayoutViewer from "./LayoutViewer";
 import InventoryOperations from "./InventoryOperations";
@@ -53,7 +57,7 @@ import {
 import { dateRangeError } from "../../shared/dates";
 import {
   discoverZoneAttributes,
-  importDesktopAttributeCatalog,
+  stockGroupingKey,
   stockGeometryKey,
 } from "../../shared/editor";
 import {
@@ -106,10 +110,11 @@ const blank = (): Workspace => ({
   stockStale: false,
   demandStale: false,
   example: false,
-  step: 0,
+  step: 2,
+  preparationAcknowledged: undefined,
 });
 const steps = [
-  { name: "Warehouse", detail: "Space, racks & zones", icon: Grid3X3 },
+  { name: "Warehouse grid", detail: "Space, racks & zones", icon: Grid3X3 },
   {
     name: "Demand",
     detail: "Orders & ABC analysis",
@@ -117,7 +122,7 @@ const steps = [
   },
   {
     name: "Stock requirements",
-    detail: "Quantities & physical fit",
+    detail: "Storage, hierarchy & sizing",
     icon: Boxes,
   },
   {
@@ -133,8 +138,8 @@ const steps = [
 ];
 const headings = [
   [
-    "Set up your warehouse.",
-    "Create the space, then define where and how inventory can be stored.",
+    "Build your warehouse grid.",
+    "Design the space, assign storage rules and check coverage before generation.",
   ],
   [
     "Understand your demand.",
@@ -142,7 +147,7 @@ const headings = [
   ],
   [
     "Give every SKU enough space.",
-    "Calculate stock coverage and physical storage needs before allocation.",
+    "Set storage limits, review the attribute hierarchy and calculate how many slots you need.",
   ],
   [
     "Choose how your layout works.",
@@ -158,7 +163,7 @@ function exampleWorkspace(data: Row): Workspace {
   return {
     ...w,
     name: data.project.grid.map_name || "Existing warehouse",
-    project: data.project,
+    project: { ...data.project, sku_attribute_source: "sku-attributes.csv" },
     velocity: data.velocity,
     stock: data.stock,
     attributes: data.attributes,
@@ -215,8 +220,8 @@ export default function App() {
     titleRef = useRef<HTMLHeadingElement>(null),
     helpRef = useRef<HTMLDialogElement>(null);
   const [historyView, setHistoryView] = useState("prepare");
-  // Preserve saved workspace step indices while moving demand into its own area.
-  const generationSteps = [0, 2, 3, 4];
+  // Saved workspaces use 0 for the grid, 1 for demand and 2 for stock.
+  const generationSteps = [2, 0, 3, 4];
   const generationIndex = generationSteps.indexOf(workspace.step);
   const historyNames: Record<string, string> = {
     prepare: "Data preparation",
@@ -248,7 +253,7 @@ export default function App() {
     setWorkspaceId(id);
     setWorkspace({
       ...blank(),
-      ...saved,
+      ...restorePlanningAttributes(saved),
       settings: { ...defaultSettings, ...saved.settings },
     });
     setArea(saved.step === 1 ? "history" : "planning");
@@ -277,7 +282,7 @@ export default function App() {
       if (saved?.project)
         setWorkspace({
           ...blank(),
-          ...saved,
+          ...restorePlanningAttributes(saved),
           settings: { ...defaultSettings, ...saved.settings },
         } as Workspace);
       setReady(true);
@@ -366,6 +371,12 @@ export default function App() {
     }
   }, [w.velocity, w.stock, w.attributes]);
   const rows = merge.rows;
+  const hierarchyAttributes = useMemo(() => {
+    // Include demand rows missing from the CSV so gaps are visible in preview.
+    const values = { ...w.attributes };
+    for (const row of rows) values[row.sku] = row.sku_requirements;
+    return values;
+  }, [w.attributes, rows]);
   const demandDateError = w.orders
     ? dateRangeError(w.settings, {
         date_start: w.orders.date_start,
@@ -394,8 +405,9 @@ export default function App() {
   const warehouseValid = Boolean(
     geometry?.summary.rack_count &&
       geometry?.summary.workstation_count &&
+      !geometry.racks.some((r: Row) => r.zone === null) &&
       !geometryUpdating &&
-      !geometryError,
+      !geometryError && !hierarchyErrors(w.project).length,
   );
   const activeStores: string[] = w.analysis?.stores ?? w.orders?.stores ?? [];
   const mappingValid =
@@ -482,7 +494,7 @@ export default function App() {
         settings: { ...current.settings, ...values },
         result: null,
         demandStale: current.demandStale || demand,
-        stockStale: current.stockStale || stock,
+        stockStale: current.stockStale || (stock && current.stock.length > 0),
       };
     });
   const changeProject = (project: Row) =>
@@ -493,8 +505,14 @@ export default function App() {
         ...current,
         project,
         name: project.grid.map_name || current.name,
+        // Changing Level 1 changes which loads can share a rack.
+        stockResult: physical
+          ? null
+          : current.stockResult && stockGroupingKey(project) !== stockGroupingKey(current.project)
+            ? { ...current.stockResult, combinations: null, sizing: null }
+            : current.stockResult,
         result: null,
-        stockStale: current.stockStale || physical,
+        stockStale: current.stockStale || (physical && current.stock.length > 0),
       };
     });
   const run = async <T,>(
@@ -511,22 +529,40 @@ export default function App() {
       setBusy(null);
     }
   };
+  const setSkuAttributes = (attributes: Record<string, Row>, source: string) =>
+    patch({
+      velocity: applySkuAttributes(w.velocity, attributes, w.attributes),
+      stockResult: null,
+      attributes,
+      project: discoverZoneAttributes(w.project, attributes, source),
+      stockStale: w.stock.length > 0,
+      result: null,
+    });
+  const sizeStock = (project: Row, progress: (text: string, id: string) => void) =>
+    engine(
+      {
+        command: "stock",
+        orders_id: w.orders!.id,
+        project,
+        attributes: w.attributes,
+        settings: w.settings,
+      },
+      progress,
+    );
   const importFile = (file: File, kind: string) =>
     void run(`Import ${kind}`, async (progress) => {
       const result = await upload(file, kind, progress);
       if (kind === "grid") {
-        const project =
-          result.data.storage_layout &&
-          Object.keys(result.data.storage_layout).length
-            ? result.data
-            : syncBuffers({
-                ...result.data,
-                storage_layout: newProject().storage_layout,
-                machine_carrying_capacity:
-                  result.data.machine_carrying_capacity ??
-                  newProject().machine_carrying_capacity,
-              });
-        changeProject(importDesktopAttributeCatalog(project));
+        const imported = importPlanningGrid(result.data, w.project, w.attributes);
+        // Recalculate only native estimates. User-supplied stock stays explicit.
+        const resize =
+          w.stockResult && w.orders && !w.stockStale && !w.demandStale &&
+          (!w.stockResult.combinations ||
+            stockGeometryKey(imported) !== stockGeometryKey(w.project) ||
+            stockGroupingKey(imported) !== stockGroupingKey(w.project));
+        const sized = resize ? await sizeStock(imported, progress) : null;
+        changeProject(imported);
+        if (sized) patch({ stock: sized.rows, stockResult: sized, stockStale: false });
         setSelected("");
       }
       if (kind === "orders")
@@ -548,11 +584,11 @@ export default function App() {
         });
       if (kind === "velocity")
         patch({
-          velocity: result.rows,
+          velocity: applySkuAttributes(result.rows, w.attributes),
           analysis: null,
           result: null,
           demandStale: false,
-          stockStale: true,
+          stockStale: w.stock.length > 0,
         });
       if (kind === "stock")
         patch({
@@ -562,13 +598,7 @@ export default function App() {
           stockStale: false,
         });
       if (kind === "attributes")
-        patch({
-          velocity: applySkuAttributes(w.velocity, result.attributes),
-          attributes: result.attributes,
-          project: discoverZoneAttributes(w.project, result.attributes, file.name),
-          stockStale: true,
-          result: null,
-        });
+        setSkuAttributes(result.attributes, file.name);
       if (kind === "mapping") {
         let mapping = result.data;
         mapping =
@@ -601,14 +631,16 @@ export default function App() {
           );
       }
       if (kind === "session") {
+        const issue = hierarchyErrors(result.data.project)[0];
+        if (issue) throw new Error(issue);
         setOperationsOpened(false);
         setArea("history");
         setHistoryView("prepare");
         patch({
           ...blank(),
-          ...result.data,
+          ...restorePlanningAttributes(result.data),
           settings: { ...defaultSettings, ...result.data.settings },
-          step: 0,
+          step: 2,
         });
         setReferenceComparison(null);
       }
@@ -634,16 +666,7 @@ export default function App() {
     });
   const calculate = () =>
     void run("Calculate stock", async (progress) => {
-      const result = await engine(
-        {
-          command: "stock",
-          orders_id: w.orders!.id,
-          project: w.project,
-          attributes: w.attributes,
-          settings: w.settings,
-        },
-        progress,
-      );
+      const result = await sizeStock(w.project, progress);
       patch({
         stock: result.rows,
         stockResult: result,
@@ -698,14 +721,11 @@ export default function App() {
       }),
       {},
     );
-  const stockTotal = w.stock.reduce(
-      (sum, r) => sum + Number(r.total_slotted_ea ?? 0),
-      0,
-    ),
-    stockSlots = w.stock.reduce(
-      (sum, r) => sum + Number(r.required_slots ?? 0),
-      0,
-    );
+  const slotsPerRack = (w.project.storage_layout?.levels_per_rack ?? 3) *
+    (w.project.storage_layout?.slots_per_level ?? 4);
+  const sizing = !w.stockStale && !w.demandStale && w.stockResult?.combinations &&
+    w.stockResult.sizing?.same_sku_limit === w.settings.maximum_same_sku_slots_per_rack
+    ? w.stockResult.sizing : undefined;
   const comparison = referenceComparison ?? w.result?.comparison;
 
   if (!ready)
@@ -730,7 +750,7 @@ export default function App() {
           href="#"
           onClick={(e) => {
             e.preventDefault();
-            go(0);
+            go(2);
           }}
         >
           <span className="brand-mark">
@@ -965,7 +985,7 @@ export default function App() {
                     "Start a new warehouse workspace? Export the current workspace first if you want a separate copy.",
                   )
                 ) {
-                  patch(blank());
+                  setWorkspace(blank());
                   setOperationsOpened(false);
                   setArea("history");
                   setHistoryView("prepare");
@@ -1067,7 +1087,7 @@ export default function App() {
               </div>
             )}
           </div>
-          {area === "planning" && w.example && step === 0 && (
+          {area === "planning" && w.example && step === 2 && (
             <div className="example-banner">
               <FolderOpen size={17} />
               <span>
@@ -1146,7 +1166,7 @@ export default function App() {
                 onSettings={changeSettings}
                 onAnalyze={analyze}
                 onContinue={(acknowledged) => {
-                  patch({ preparationAcknowledged: acknowledged, step: 0 });
+                  patch({ preparationAcknowledged: acknowledged, step: 2 });
                   setArea("planning");
                   setError("");
                   setTimeout(() => titleRef.current?.focus(), 0);
@@ -1200,7 +1220,7 @@ export default function App() {
                   setSaveStatus("Saved locally");
                   saveVersion.current = value._save_revision;
                   skipInitialSave.current = true;
-                  setWorkspace(value as Workspace);
+                  setWorkspace(restorePlanningAttributes(value as Workspace));
                   return true;
                 }}
               />
@@ -1209,6 +1229,16 @@ export default function App() {
               <>
                 {step === 0 && (
                   <WarehouseStep
+                    sameSkuLimit={w.settings.maximum_same_sku_slots_per_rack}
+                    sizing={sizing}
+                    attributes={hierarchyAttributes}
+                    stock={w.stock}
+                    stockValid={stockValid}
+                    missing={incompleteSkus(w.velocity,w.attributes).length}
+                    profileCount={Object.keys(w.attributes).length}
+                    stockStale={w.stockStale}
+                    onPrepare={()=>go(1)}
+                    onStock={() => go(2)}
                     updating={geometryUpdating}
                     invalid={!!geometryError}
                     project={w.project}
@@ -1224,6 +1254,7 @@ export default function App() {
                 {step === 2 && (
                   <div className="step-columns">
                     <div className="primary-column">
+                      <StorageSettings project={w.project} onChange={changeProject} onError={setError} />
                       <Panel
                         title="Stock coverage"
                         subtitle="Calculate the stock that needs a physical home in this layout."
@@ -1289,13 +1320,15 @@ export default function App() {
                         </div>
                         <div className="section-row">
                           <p className="muted">
-                            Slot and rack capacities come from Warehouse setup.
+                            {geometry?.summary.rack_count
+                              ? `${count(geometry.summary.capacity)} slots available in the current grid.`
+                              : "You can size stock before adding any racks."}
                           </p>
                           <button
                             className="button primary"
                             disabled={
                               !w.orders ||
-                              !warehouseValid ||
+                              !w.velocity.length ||
                               w.demandStale ||
                               !!demandDateError
                             }
@@ -1320,23 +1353,14 @@ export default function App() {
                         )}
                         {w.stock.length > 0 && (
                           <>
-                            <div className="metrics-grid three">
-                              <Metric
-                                label="Stock quantity"
-                                value={count(stockTotal)}
-                                detail="EA after UOM rounding"
-                              />
-                              <Metric
-                                label="Required cells"
-                                value={count(stockSlots)}
-                                detail={`${count(estimatedLoads)} independent loads`}
-                              />
-                              <Metric
-                                label="Available cells"
-                                value={count(geometry?.summary.capacity)}
-                                detail={`${count(geometry?.summary.rack_count)} configured racks`}
-                              />
-                            </div>
+                            <StockSizing
+                              sizing={sizing}
+                              stock={w.stock}
+                              slotsPerRack={slotsPerRack}
+                              hasLevels={!!w.project.attribute_hierarchy?.length}
+                              canCalculate={!!w.orders}
+                              stale={w.stockStale || w.demandStale}
+                            />
                             <Table
                               rows={stockRows}
                               searchable
@@ -1408,10 +1432,10 @@ export default function App() {
                           </>
                         )}
                       </Panel>
-                      {w.stockResult && (
+                      {sizing && w.stockResult && w.stockResult.combinations?.length > 0 && (
                         <Panel
                           title="Attribute combination requirements"
-                          subtitle="These are constructive rack estimates; a minimum is claimed only when proven."
+                          subtitle="Each final branch uses separate racks here. The minimum above allows branches to share within a zone."
                         >
                           <Table
                             rows={w.stockResult.combinations}
@@ -1425,15 +1449,15 @@ export default function App() {
                               },
                               { key: "sku_count", label: "SKUs" },
                               { key: "required_slots", label: "Cells" },
-                              { key: "required_racks", label: "Racks" },
+                              { key: "required_racks", label: "Racks", render: (_, row) => rackTotal(row) },
                               {
                                 key: "minimum_proven",
-                                label: "Estimate",
+                                label: "Minimum",
                                 render: (v) => (
                                   <Badge tone={v ? "green" : "amber"}>
                                     {v
-                                      ? "Minimum proven"
-                                      : "Feasible upper bound"}
+                                      ? "Exact"
+                                      : "Range"}
                                   </Badge>
                                 ),
                               },
@@ -1444,64 +1468,27 @@ export default function App() {
                     </div>
                     <aside className="secondary-column">
                       <Panel
-                        title="SKU attributes"
-                        subtitle="Dimensions, weight and storage requirements."
-                        action={
-                          <UploadButton
-                            label="Import"
-                            accept=".csv"
-                            small
-                            onFile={(f) => importFile(f, "attributes")}
-                          />
-                        }
+                        title="Attribute hierarchy"
+                        subtitle="Review suggested levels before assigning zones."
                       >
-                        <div className="attribute-count">
-                          <PackageCheck size={24} />
-                          <strong>
-                            {count(Object.keys(w.attributes).length)}
-                          </strong>
-                          <span>SKU profiles loaded</span>
-                        </div>
-                        <div className="config-divider" />
-                        <div className="spec-row">
-                          <span>Standard envelope</span>
-                          <strong>
-                            {Object.entries(
-                              w.project.warehouse_storage_defaults,
-                            )
-                              .filter(([k]) => !k.endsWith("weight"))
-                              .map(([, v]) => v)
-                              .join(" × ")}{" "}
-                            m
-                          </strong>
-                        </div>
-                        <div className="spec-row">
-                          <span>Item weight maximum</span>
-                          <strong>
-                            {
-                              w.project.warehouse_storage_defaults
-                                .max_item_weight
-                            }{" "}
-                            kg
-                          </strong>
-                        </div>
-                        <div className="spec-row">
-                          <span>Rack capacity</span>
-                          <strong>
-                            {w.project.storage_layout.levels_per_rack} levels ×{" "}
-                            {w.project.storage_layout.slots_per_level} cells
-                          </strong>
-                        </div>
-                        <button className="text-button" onClick={() => go(0)}>
-                          Edit warehouse capacities <ArrowRight size={13} />
-                        </button>
+                        <LayoutAttributes
+                          project={w.project}
+                          attributes={hierarchyAttributes}
+                          profileCount={Object.keys(w.attributes).length}
+                          stock={w.stockStale ? [] : w.stock}
+                          geometry={geometry}
+                          onChange={changeProject}
+                          disabled={!!busy}
+                          onPrepare={() => go(1)}
+                        />
                       </Panel>
                       <div className="subtle-card amber">
                         <TriangleAlert size={20} />
-                        <h3>Missing SKU dimensions</h3>
+                        <h3>Incomplete SKU measurements</h3>
                         <p>
-                          Stock estimates include SKUs with missing dimensions.
-                          To receive a slot, a SKU needs a length, width and height.
+                          The stock list includes incomplete SKUs. Attribute
+                          capacity and slotting require positive length, width,
+                          height and weight.
                         </p>
                       </div>
                     </aside>
@@ -2312,12 +2299,7 @@ export default function App() {
                   go(1);
                 }}
                 useAttributes={(attributes) => {
-                  patch({
-                    attributes,
-                    velocity: applySkuAttributes(w.velocity, attributes),
-                    result: null,
-                    stockStale: true,
-                  });
+                  setSkuAttributes(attributes, "SKU master data");
                   go(1);
                 }}
               />
@@ -2344,19 +2326,17 @@ export default function App() {
               <div>
                 <span className="footer-step">{generationIndex + 1} / 4</span>
                 <span>
-                  {step === 0
-                    ? "Use prepared demand to size stock for this warehouse."
-                    : step === 1
-                      ? "Demand comes before stock sizing."
-                      : step === 2
-                        ? "Resolve stock requirements before placement."
-                        : step === 3
-                          ? "Ready inputs lead to a traceable layout."
-                          : "Export a validated result for the next stage."}
+                  {step === 2
+                    ? "Size stock before creating the warehouse grid."
+                    : step === 0
+                      ? "Check capacity and assign rules to storage locations."
+                      : step === 3
+                        ? "Review constraints before generating the layout."
+                        : "Export a validated result for the next stage."}
                 </span>
               </div>
               <div className="inline-actions">
-                {step > 0 && (
+                {generationIndex > 0 && (
                   <button
                     className="button"
                     disabled={!!busy}
@@ -2366,10 +2346,10 @@ export default function App() {
                     Back
                   </button>
                 )}
-                {step < 3 && (
+                {generationIndex >= 0 && generationIndex < 2 && (
                   <button
                     className="button primary"
-                    disabled={!!busy || !prerequisites[step]}
+                    disabled={!!busy || !stockValid || (step === 0 && !warehouseValid)}
                     onClick={() => go(generationSteps[generationIndex + 1])}
                   >
                     Continue to{" "}
@@ -2429,7 +2409,7 @@ export default function App() {
               {
                 name: "Historical data & analysis",
                 detail:
-                  "Prepare history, inspect velocity and affinity, then review missing SKU data.",
+                  "Import orders and SKU attributes once, analyze demand and review missing details.",
               },
               ...generationSteps.map((i) => steps[i]),
             ].map((s) => (

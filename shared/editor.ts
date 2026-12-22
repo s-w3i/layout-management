@@ -1,3 +1,4 @@
+import { withHierarchy, type Levels } from "./attributeHierarchy.js";
 import { physicalKeys, type Row } from "./model.js";
 
 export type LaneDirection = "both" | "forward" | "reverse";
@@ -121,7 +122,7 @@ export function discoverZoneAttributes(
   const catalog = new Map<string, Row>(
     (project.attribute_catalog ?? []).map((definition: Row) => [
       definition.key,
-      definition.source === "sku_csv" && !keys.has(definition.key)
+      !project.attribute_hierarchy && definition.source === "sku_csv" && !keys.has(definition.key)
         ? { ...definition, enabled: false }
         : definition,
     ]),
@@ -137,6 +138,7 @@ export function discoverZoneAttributes(
         value_type: "boolean",
         match_rule: "exact",
       }),
+      ...(!physical && project.attribute_hierarchy && { enabled: false }),
       ...existing,
       ...(!physical && { source: "sku_csv" }),
     });
@@ -206,6 +208,8 @@ export function removeZoneAttribute(project: Row, key: string): Row {
     delete attributes[key];
   if (next.warehouse_storage_defaults)
     delete next.warehouse_storage_defaults[key];
+  if (next.attribute_hierarchy)
+    return withHierarchy(next, (next.attribute_hierarchy as Levels).map(group => group.filter(k => k !== key)));
   return next;
 }
 
@@ -232,20 +236,36 @@ export function resolveLocationValue(project: Row, path: string, key: string) {
 }
 export function stockGeometryKey(project: Row): string {
   const s = project.storage_layout ?? {};
+  const envelope = project.warehouse_storage_defaults ?? {};
+  const machine = project.machine_carrying_capacity ?? s.machine_carrying_capacity ?? {};
+  const overrides = Object.entries<Row>(project.location_attributes ?? {}).flatMap(
+    ([path, local]) => physicalKeys
+      .filter(k => Object.hasOwn(local, k) && local[k] !== envelope[k])
+      .map(k => [path, k, local[k]]),
+  );
+  // Identical envelopes on additional zones and descriptive labels do not
+  // change per-SKU quantities. Only physical changes invalidate sizing.
   return JSON.stringify([
     project.grid.spacing_m,
     project.grid.spacing_y_m ?? project.grid.spacing_m,
-    project.warehouse_storage_defaults,
-    project.machine_carrying_capacity ?? s.machine_carrying_capacity,
-    s.system_type,
-    s.levels_per_rack,
-    s.slots_per_level,
-    s.rack_height_m,
-    s.clearance_m,
-    project.location_attributes,
-    project.attribute_catalog,
+    physicalKeys.map(k => [envelope[k], machine[k],
+      project.attribute_catalog?.find((d: Row) => d.key === k)?.enabled !== false]),
+    s.system_type ?? "AMR",
+    s.levels_per_rack ?? 3,
+    s.slots_per_level ?? 4,
+    s.rack_height_m ?? 3.1,
+    s.clearance_m ?? 0.05,
+    overrides.sort(([a], [b]) => String(a).localeCompare(String(b))),
   ]);
 }
+
+export function stockGroupingKey(project: Row): string {
+  return JSON.stringify(project.attribute_hierarchy ??
+    (project.attribute_catalog ?? [])
+      .filter((d: Row) => d.value_type === "boolean" && d.enabled !== false && d.key !== "oversize_capable")
+      .map((d: Row) => d.key));
+}
+
 export function numericDraft(
   text: string,
   min?: number,
@@ -261,6 +281,36 @@ export function numericDraft(
     ? null
     : value;
 }
+type ScreenPoint = { x: number; y: number };
+
+// Use the visible markers, including moved points, rather than snapping the
+// two corners to grid indices. A thin horizontal or vertical sweep also works.
+export function gridDragSelection(
+  nodes: Row[],
+  screen: (node: Row) => ScreenPoint,
+  start: ScreenPoint,
+  end: ScreenPoint,
+  viewport: { width: number; height: number },
+  radius: number,
+  racksOnly: boolean,
+) {
+  const x = Math.min(start.x, end.x),
+    y = Math.min(start.y, end.y);
+  const w = Math.abs(start.x - end.x),
+    h = Math.abs(start.y - end.y);
+  const targets = nodes.filter((node) => {
+    if (racksOnly && node.role !== "rack") return false;
+    const p = screen(node);
+    return (
+      p.x >= Math.max(0, x - radius) &&
+      p.x <= Math.min(viewport.width, x + w + radius) &&
+      p.y >= Math.max(0, y - radius) &&
+      p.y <= Math.min(viewport.height, y + h + radius)
+    );
+  });
+  return { x, y, w, h, targets };
+}
+
 export function nextGridPoint(
   nodes: Row[],
   current: Row,

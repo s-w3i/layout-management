@@ -131,6 +131,28 @@ test("HTTP workflow imports, analyzes, sizes, generates, compares and restores p
       }
     },
   );
+  await t.test("blank SKU flags default to false while measurements stay missing", async () => {
+    const { attributes } = await upload(
+      "attributes",
+      "profiles.csv",
+      'sku,req_chilled_required,tablet,custom_flag,length,max_item_weight\n' +
+        'A,,Yes,"   ",,\nB,1,0,,0.5,2\n',
+    );
+    assert.deepEqual(attributes, {
+      A: { chilled: false, tablet: true, custom_flag: false },
+      B: {
+        chilled: true,
+        tablet: false,
+        custom_flag: false,
+        max_item_length: 0.5,
+        max_item_weight: 2,
+      },
+    });
+    await assert.rejects(
+      upload("attributes", "bad.csv", "sku,tablet\nA,unknown\n"),
+      /tablet must contain/,
+    );
+  });
   await t.test(
     "CSV and XLSX use the same order and signed-quantity semantics",
     async () => {

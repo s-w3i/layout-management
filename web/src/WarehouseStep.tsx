@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type InputHTMLAttributes } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   MousePointer2,
+  Columns3,
   RectangleHorizontal,
   MapPin,
   PaintBucket,
@@ -11,12 +12,24 @@ import {
   Link2,
   Trash2,
   Download,
+  RotateCcw,
 } from "lucide-react";
-import { physicalKeys, type Row } from "../../shared/model";
+import { type Row } from "../../shared/model";
+import { hierarchyErrors } from "../../shared/attributeHierarchy";
+import { NumberInput } from "./StorageSettings";
 import { MapCanvas } from "./MapCanvas";
-import { LayoutAttributes, LocationAttributeValues } from "./WarehouseAttributes";
+import { RackInspector } from "./RackInspector";
+import { useGridPlanning } from "./GridPlanning";
+import { AisleReview } from "./AisleReview";
+import { AllocationButton } from "./AllocationReview";
+import "./grid.css";
 import { Field, Panel, UploadButton, count } from "./components";
-import { syncBuffers, standard } from "./warehouse";
+import {
+  clearZones,
+  editGeometry,
+  preserveAddresses,
+  standard,
+} from "./warehouse";
 import { download } from "./api";
 import {
   addLane,
@@ -26,14 +39,21 @@ import {
   lanePair,
   setLaneDirection,
   zoneId,
-  numericDraft,
-  oversizeStorage,
-  writeLocationValue,
   validateGrid,
   type LaneDirection,
 } from "../../shared/editor";
 
 type Props = {
+  sameSkuLimit: number;
+  sizing?: Row;
+  attributes: Record<string, Row>;
+  stock: Row[];
+  stockValid: boolean;
+  missing: number;
+  onPrepare: () => void;
+  onStock: () => void;
+  profileCount: number;
+  stockStale: boolean;
   project: Row;
   geometry: Row | null;
   onChange: (project: Row) => void;
@@ -48,6 +68,16 @@ type Props = {
 const isPoint = (value: Row, node: Row) =>
   value.column === node.column && value.row === node.row;
 export function WarehouseStep({
+  sameSkuLimit,
+  sizing,
+  attributes,
+  stock,
+  stockValid,
+  missing,
+  onPrepare,
+  onStock,
+  profileCount,
+  stockStale,
   project,
   geometry,
   onChange,
@@ -59,9 +89,10 @@ export function WarehouseStep({
   invalid = false,
   onError,
 }: Props) {
+  const [reviewAisles, setReviewAisles] = useState(false);
   const [tool, setTool] = useState("select"),
-    [zone, setZone] = useState("Z01"),
-    [tab, setTab] = useState("storage");
+    [eraseZone, setEraseZone] = useState(false),
+    [zone, setZone] = useState("Z01");
   const [past, setPast] = useState<Row[]>([]),
     [future, setFuture] = useState<Row[]>([]),
     [laneStart, setLaneStart] = useState<Row | null>(null);
@@ -74,6 +105,7 @@ export function WarehouseStep({
   const [gridDraft, setGridDraft] = useState<Row>({ ...project.grid });
   const [pendingGrid, setPendingGrid] = useState<Row | null>(null);
   const gridConfirmRef = useRef<HTMLDialogElement>(null);
+  const zoneConfirmRef = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     if (pendingGrid) gridConfirmRef.current?.showModal();
     else gridConfirmRef.current?.close();
@@ -84,8 +116,12 @@ export function WarehouseStep({
       setPast([]);
       setFuture([]);
       setLaneStart(null);
+      setEraseZone(false);
+      setZone("Z01");
+      setReviewAisles(false);
       setGridDraft({ ...project.grid });
       setPendingGrid(null);
+      planner.reset();
     }
     lastProject.current = project;
   }, [project]);
@@ -100,9 +136,12 @@ export function WarehouseStep({
   );
   const node = (geometry?.nodes ?? []).find((n: Row) => n.id === selected),
     rack = (geometry?.racks ?? []).find((r: Row) => r.id === selected);
+  const assignedZones = new Set<string>(
+    (geometry?.racks ?? []).map((r: Row) => r.zone).filter(Boolean),
+  );
   const zones = [
     ...new Set<string>([
-      ...(Object.values(project.zone_assignments ?? {}) as string[]),
+      ...assignedZones,
       ...Object.keys(project.location_attributes ?? {}).filter(
         (id) => !id.includes("/"),
       ),
@@ -116,7 +155,7 @@ export function WarehouseStep({
       setEndpoint(node.endpoint || "");
       setPointX(node.x);
       setPointY(node.y);
-      if (rack && tool !== "rack" && tool !== "zone") setZone(rack.zone);
+      if (rack?.zone && tool !== "rack" && tool !== "zone") setZone(rack.zone);
     }
   }, [
     selected,
@@ -127,19 +166,17 @@ export function WarehouseStep({
     rack?.zone,
     tool,
   ]);
-  const commit = (p: Row, refresh = false): boolean => {
+  const commit = (p: Row, refresh = false, membership = false): boolean => {
     try {
+      if ((refresh || membership) && (!geometry || updating))
+        throw new Error("Wait for the map to finish updating.");
       const next = refresh
-        ? syncBuffers(p)
-        : {
-            ...p,
-            storage_layout: {
-              ...p.storage_layout,
-              machine_carrying_capacity:
-                p.machine_carrying_capacity ??
-                p.storage_layout.machine_carrying_capacity,
-            },
-          };
+        ? editGeometry(project, p, geometry!)
+        : membership
+          ? preserveAddresses(project, p, geometry!)
+          : p;
+      const issue = hierarchyErrors(next)[0];
+      if (issue) throw new Error(issue);
       setPast((previous) => [...previous.slice(-19), project]);
       setFuture([]);
       lastProject.current = next;
@@ -165,8 +202,16 @@ export function WarehouseStep({
       setLaneStart(null);
       return;
     }
-    const p = structuredClone(project),
-      chosen = new Set(nodes.map((n) => n.id));
+    const chosen = new Set(nodes.map((n) => n.id));
+    if (action === "zone" && eraseZone) {
+      if (invalid) return onError("Fix the grid before erasing zones.");
+      if (!geometry || updating)
+        return onError("Wait for the map to finish updating.");
+      const next = clearZones(project, geometry, chosen);
+      if (next !== project) commit(next);
+      return;
+    }
+    const p = structuredClone(project);
     let activeZone = zone;
     if (action === "rack" || action === "zone") {
       try {
@@ -199,13 +244,7 @@ export function WarehouseStep({
         if (action === "rack") p.zone_assignments[n.id] = activeZone;
         else delete p.zone_assignments[n.id];
       }
-      if (
-        action === "zone" &&
-        p.markers.some(
-          (m: Row) =>
-            m.role === "rack" && m.column === n.column && m.row === n.row,
-        )
-      )
+      if (action === "zone" && n.role === "rack")
         p.zone_assignments[n.id] = activeZone;
       if (action === "erase" || action === "delete-point")
         delete p.zone_assignments[n.id];
@@ -227,90 +266,108 @@ export function WarehouseStep({
       !Object.hasOwn(p.location_attributes, activeZone)
     )
       p.location_attributes[activeZone] = { ...p.warehouse_storage_defaults };
-    commit(p, action !== "zone");
+    commit(p, action !== "zone", action === "zone");
   };
-  const changeStorage = (patch: Row) =>
-    commit(
-      {
-        ...project,
-        storage_layout: { ...project.storage_layout, ...patch },
-      },
-      true,
-    );
-  const editZone = (patch: Row): boolean => {
-    try {
-      const id = zoneId(zone);
-      return commit({
-        ...project,
-        location_attributes: {
-          ...project.location_attributes,
-          [id]: { ...project.location_attributes?.[id], ...patch },
-        },
-      });
-    } catch (error) {
-      onError((error as Error).message);
-      return false;
-    }
-  };
-  const zoneAttrs = project.location_attributes?.[zone] ?? {};
-  const customAttributes = (project.attribute_catalog ?? []).filter(
-    (definition: Row) =>
-      definition.value_type === "boolean" && !physicalKeys.includes(definition.key),
-  );
-  if (geometry?.racks?.length && !customAttributes.some((definition: Row) => definition.key === oversizeStorage.key))
-    customAttributes.push(oversizeStorage);
-  const envelope = { ...standard, ...project.warehouse_storage_defaults },
-    systemType = project.storage_layout.system_type ?? "AMR";
-  const machine =
-    project.machine_carrying_capacity ??
-    project.storage_layout.machine_carrying_capacity ??
-    {};
+  const planner = useGridPlanning({
+    project,
+    geometry,
+    attributes,
+    stock,
+    stockValid,
+    missing,
+    commit,
+    onStock,
+    onPrepare,
+    onSelect,
+    invalid,
+    updating,
+  });
+  const envelope = { ...standard, ...project.warehouse_storage_defaults };
+  const { minimumRacks, rackLevels, requiredSlots, racks } = planner.plan;
+  const dedicated = rackLevels.at(-1)?.racks;
   const tools = [
     { id: "select", name: "Inspect", icon: MousePointer2 },
     { id: "rack", name: "Racks", icon: RectangleHorizontal },
     { id: "workstation", name: "Station", icon: MapPin },
     { id: "zone", name: "Zone", icon: PaintBucket },
+    { id: "aisles", name: "Aisles", icon: Columns3 },
     { id: "erase", name: "Erase", icon: Eraser },
     { id: "lane", name: "Lane", icon: Link2 },
     { id: "pan", name: "Pan", icon: Move },
   ];
   return (
     <fieldset
-      className="warehouse-layout"
+      className={
+        planner.design ? "warehouse-layout" : "warehouse-layout rules-mode"
+      }
       disabled={disabled}
       aria-label="Warehouse configuration"
     >
+      <div className="preparation-bar">
+        {planner.nav}
+        <div className="grid-files">
+          <UploadButton
+            label="Import grid JSON"
+            small
+            accept=".json"
+            onFile={(f) => onImport(f, "grid")}
+            disabled={disabled}
+          />
+          <button
+            className="button button-small"
+            onClick={() =>
+              download("warehouse.grid.json", exportGridAttributes(project))
+            }
+          >
+            <Download size={15} />
+            Export grid JSON
+          </button>
+        </div>
+      </div>
       <div className="warehouse-main">
         <div
           className="editor-toolbar"
           role="toolbar"
           aria-label="Warehouse editing tools"
         >
-          <span className="geometry-status" role="status">
-            {updating
-              ? "Updating map…"
-              : invalid
-                ? "Map needs attention"
-                : "Map up to date"}
-          </span>
-          <div className="tool-group">
-            {tools.map((t) => (
-              <button
-                key={t.id}
-                className={tool === t.id ? "tool active" : "tool"}
-                aria-label={t.name}
-                aria-pressed={tool === t.id}
-                disabled={disabled}
-                onClick={() => {
-                  setTool(t.id);
-                  setLaneStart(null);
-                }}
-              >
-                <t.icon size={16} />
-                <span>{t.name}</span>
-              </button>
-            ))}
-          </div>
+          {planner.design ? (
+            <div className="tool-group">
+              {tools.map((t) => (
+                <button
+                  key={t.id}
+                  className={tool === t.id ? "tool active" : "tool"}
+                  aria-label={t.name}
+                  aria-pressed={tool === t.id}
+                  disabled={
+                    disabled ||
+                    (t.id === "aisles" &&
+                      (!assignedZones.size || updating || invalid))
+                  }
+                  title={
+                    t.id === "aisles"
+                      ? assignedZones.size
+                        ? "Detect and edit rack aisles"
+                        : "Assign zones to racks first"
+                      : undefined
+                  }
+                  onClick={() => {
+                    if (t.id === "aisles") {
+                      setReviewAisles(true);
+                      return;
+                    }
+                    setTool(t.id);
+                    setEraseZone(false);
+                    setLaneStart(null);
+                  }}
+                >
+                  <t.icon size={16} />
+                  <span>{t.name}</span>
+                </button>
+              ))}
+            </div>
+          ) : (
+            planner.toolbar
+          )}
           <div className="tool-group">
             <button
               className="icon-button"
@@ -318,6 +375,7 @@ export function WarehouseStep({
               disabled={!past.length || disabled}
               onClick={() => {
                 setFuture((f) => [project, ...f]);
+                planner.reset();
                 lastProject.current = past.at(-1)!;
                 onChange(past.at(-1)!);
                 setPast((p) => p.slice(0, -1));
@@ -331,6 +389,7 @@ export function WarehouseStep({
               disabled={!future.length || disabled}
               onClick={() => {
                 setPast((p) => [...p, project]);
+                planner.reset();
                 lastProject.current = future[0];
                 onChange(future[0]);
                 setFuture((f) => f.slice(1));
@@ -340,14 +399,34 @@ export function WarehouseStep({
             </button>
           </div>
         </div>
-        {(tool === "zone" || tool === "rack") && (
-          <div className="tool-options">
-            <PaintBucket size={15} />
+        {planner.design && (tool === "zone" || tool === "rack") && (
+          <div className="tool-options zone-options">
+            {tool === "zone" ? (
+              <>
+                <button
+                  className={eraseZone ? "tool" : "tool active"}
+                  aria-pressed={!eraseZone}
+                  onClick={() => setEraseZone(false)}
+                >
+                  <PaintBucket size={15} /> Assign zone
+                </button>
+                <button
+                  className={eraseZone ? "tool active" : "tool"}
+                  aria-pressed={eraseZone}
+                  onClick={() => setEraseZone(true)}
+                >
+                  <Eraser size={15} /> Erase zone
+                </button>
+              </>
+            ) : (
+              <PaintBucket size={15} />
+            )}
             <label>
-              Place in zone{" "}
+              {tool === "rack" ? "Place in zone" : "Zone ID"}
               <input
                 list="zone-ids"
                 aria-label="Active zone"
+                disabled={tool === "zone" && eraseZone}
                 value={zone}
                 onChange={(e) => setZone(e.target.value)}
                 pattern="[^/]+"
@@ -358,584 +437,424 @@ export function WarehouseStep({
                 <option key={z} value={z} />
               ))}
             </datalist>
-            <span>Drag across points to apply a rectangle.</span>
+            {tool === "zone" && (
+              <button
+                className="button text-danger reset-zones"
+                disabled={
+                  !geometry || invalid || updating || !assignedZones.size
+                }
+                onClick={() => zoneConfirmRef.current?.showModal()}
+              >
+                <RotateCcw size={15} /> Reset zone allocation
+              </button>
+            )}
+            <div className="zone-instructions">
+              {tool === "rack"
+                ? "Drag across points to apply a rectangle."
+                : eraseZone
+                  ? "Click or drag to clear zones. Racks stay in place. Rules on cleared racks and emptied aisles or zones are removed."
+                  : "Click a rack or drag from empty space. Release to assign the highlighted racks."}
+            </div>
           </div>
         )}
-        {tool === "lane" && (
+        {planner.design && tool === "erase" && (
+          <div className="tool-options">
+            Erase removes racks and stations. To keep racks and clear their
+            assignments, choose Zone → Erase zone.
+          </div>
+        )}
+        {planner.design && tool === "lane" && (
           <div className="tool-options">
             {laneStart
               ? `Start: ${laneStart.id}. Select the lane’s destination point.`
               : "Select the start point, then the destination point."}
           </div>
         )}
+        {reviewAisles && geometry && (
+          <AisleReview
+            geometry={geometry}
+            project={project}
+            commit={commit}
+            close={() => setReviewAisles(false)}
+          />
+        )}
+        {planner.hint}
         <MapCanvas
           geometry={geometry}
           project={project}
           selected={selected}
           onSelect={onSelect}
-          onPaint={paint}
-          tool={tool}
+          onPaint={planner.design ? paint : undefined}
+          tool={planner.design ? tool : planner.active ? "pick" : "select"}
+          onPick={planner.onPick}
+          highlighted={planner.highlighted}
+          planning={planner.map}
         />
-        <div className="warehouse-facts">
-          <div>
-            <strong>{count(geometry?.summary?.rack_count)}</strong>
-            <span>Rack locations</span>
-          </div>
-          <div>
-            <strong>{count(geometry?.summary?.workstation_count)}</strong>
-            <span>Workstations</span>
-          </div>
-          <div>
-            <strong>{zones.length}</strong>
-            <span>Storage zones</span>
-          </div>
-          <div>
-            <strong>{count(geometry?.summary?.capacity)}</strong>
-            <span>Available cells</span>
-          </div>
-        </div>
-        <Panel
-          title="Point inspector"
-          subtitle={
-            selected
-              ? `Selected ${selected}`
-              : "Select a point on the map, or enter its grid coordinates."
-          }
-          className="point-panel"
-        >
-          <div className="form-grid columns-4">
-            <Field label="Column">
-              <input
-                type="number"
-                min="0"
-                value={column}
-                onChange={(e) => setColumn(Number(e.target.value))}
-              />
-            </Field>
-            <Field label="Row">
-              <input
-                type="number"
-                min="0"
-                value={row}
-                onChange={(e) => setRow(Number(e.target.value))}
-              />
-            </Field>
-            <Field label="Point role">
-              <select value={role} onChange={(e) => setRole(e.target.value)}>
-                <option value="rack">Rack</option>
-                <option value="workstation">Workstation</option>
-                <option value="clear">Unmarked</option>
-              </select>
-            </Field>
-            <Field label="Endpoint ID">
-              <input
-                value={endpoint}
-                placeholder={`${role === "rack" ? "RACK" : "WS"}_${column}_${row}`}
-                onChange={(e) => setEndpoint(e.target.value)}
-              />
-            </Field>
-          </div>
-          <div className="inline-actions">
-            <button
-              className="button"
-              disabled={disabled}
-              onClick={() => {
-                const n = geometry?.nodes.find(
-                  (n: Row) => n.column === column && n.row === row,
-                );
-                if (n) {
-                  onSelect(n.id);
-                  setRole(n.role || "clear");
-                  setEndpoint(n.endpoint || "");
-                } else onError("Choose an active grid point.");
-              }}
-            >
-              Select point
-            </button>
-            <button
-              className="button"
-              disabled={disabled}
-              onClick={() => {
-                const n = geometry?.nodes.find(
-                  (n: Row) => n.column === column && n.row === row,
-                );
-                if (!n) {
-                  onError("Choose an active grid point.");
-                  return;
-                }
-                const p = structuredClone(project);
-                p.markers ??= [];
-                p.location_attributes ??= {};
-                p.markers = p.markers.filter(
-                  (m: Row) => m.column !== column || m.row !== row,
-                );
-                if (role !== "clear") {
-                  const id =
-                    endpoint.trim() ||
-                    `${role === "rack" ? "RACK" : "WS"}_${column}_${row}`;
-                  if (p.markers.some((m: Row) => m.endpoint_id === id)) {
-                    onError(
-                      "Endpoint IDs must be unique. Choose another endpoint ID.",
-                    );
-                    return;
-                  }
-                  p.markers.push({
-                    column,
-                    row,
-                    role,
-                    endpoint_id: id,
-                  });
-                }
-                p.zone_assignments ??= {};
-                if (role === "rack") {
-                  let id;
-                  try {
-                    id = zoneId(zone);
-                  } catch (error) {
-                    onError((error as Error).message);
-                    return;
-                  }
-                  p.zone_assignments[n.id] = id;
-                  if (!Object.hasOwn(p.location_attributes, id))
-                    p.location_attributes[id] = {
-                      ...p.warehouse_storage_defaults,
-                    };
-                } else delete p.zone_assignments[n.id];
-                commit(p, true);
-                onSelect(n.id);
-              }}
-            >
-              Apply point
-            </button>
-            {node && (
-              <button
-                className="button text-danger"
-                disabled={disabled}
-                onClick={() => paint([node], "delete-point")}
-              >
-                <Trash2 size={14} />
-                Delete point
-              </button>
-            )}
-            <span className="muted">
-              Deleted points bridge their surviving neighbors.
-            </span>
-          </div>
-          {node && (
-            <details>
-              <summary>Edit physical coordinates and lane direction</summary>
-              <div className="form-grid columns-3">
-                <Field label="X coordinate (m)">
-                  <NumberInput
-                    type="number"
-                    value={pointX}
-                    onValue={(value) => {
-                      setPointX(Number(value));
-                      return true;
-                    }}
-                  />
-                </Field>
-                <Field label="Y coordinate (m)">
-                  <NumberInput
-                    type="number"
-                    value={pointY}
-                    onValue={(value) => {
-                      setPointY(Number(value));
-                      return true;
-                    }}
-                  />
-                </Field>
-                <button
-                  className="button align-end"
-                  onClick={() => {
-                    const p = structuredClone(project);
-                    p.coordinate_overrides = (
-                      p.coordinate_overrides ?? []
-                    ).filter(
-                      (o: Row) =>
-                        o.column !== node.column || o.row !== node.row,
-                    );
-                    p.coordinate_overrides.push({
-                      column: node.column,
-                      row: node.row,
-                      x: pointX,
-                      y: pointY,
-                    });
-                    commit(p, true);
-                  }}
-                >
-                  Move point
-                </button>
-              </div>
-              <p className="muted">Connected lanes</p>
-              {(geometry?.lanes ?? [])
-                .filter(
-                  (l: Row) =>
-                    geometry?.nodes[l[0]]?.id === node.id ||
-                    geometry?.nodes[l[1]]?.id === node.id,
-                )
-                .map((l: Row) => {
-                  const {
-                    start: a,
-                    end: b,
-                    key,
-                  } = lanePair(geometry!.nodes[l[0]], geometry!.nodes[l[1]]);
-                  return (
-                    <div className="lane-row" key={key}>
-                      <span>
-                        {a.id} — {b.id}
-                      </span>
-                      <select
-                        aria-label={`Direction from ${a.id} to ${b.id}`}
-                        value={laneDirections(project).get(key) ?? "both"}
-                        onChange={(e) => {
-                          commit(
-                            setLaneDirection(
-                              project,
-                              a,
-                              b,
-                              e.target.value as LaneDirection,
-                            ),
-                          );
-                        }}
-                      >
-                        <option value="both">Both directions</option>
-                        <option value="forward">
-                          {a.id} → {b.id}
-                        </option>
-                        <option value="reverse">
-                          {b.id} → {a.id}
-                        </option>
-                      </select>
-                      <button
-                        className="icon-button"
-                        aria-label={`Delete lane ${a.id} to ${b.id}`}
-                        onClick={() => {
-                          commit(deleteLane(project, a, b));
-                        }}
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    </div>
-                  );
-                })}
-            </details>
-          )}
-        </Panel>
-      </div>
-      <aside className="configuration-panel">
-        <div className="segment-tabs">
-          <button
-            className={tab === "storage" ? "selected" : ""}
-            onClick={() => setTab("storage")}
-          >
-            Storage
-          </button>
-          <button
-            className={tab === "zones" ? "selected" : ""}
-            onClick={() => setTab("zones")}
-          >
-            Zones
-          </button>
-          <button
-            className={tab === "attributes" ? "selected" : ""}
-            onClick={() => setTab("attributes")}
-          >
-            Layout attributes
-          </button>
-          <button
-            className={tab === "grid" ? "selected" : ""}
-            onClick={() => setTab("grid")}
-          >
-            Grid
-          </button>
-        </div>
-        {tab === "storage" && (
-          <>
-            <h3>Rack configuration</h3>
-            <p className="muted">Define the capacity the allocator can use.</p>
-            <Field label="Storage system">
-              <select
-                value={systemType}
-                onChange={(e) => {
-                  const amr = e.target.value === "AMR";
-                  commit(
-                    {
-                      ...project,
-                      machine_carrying_capacity: amr
-                        ? {
-                            max_item_length: null,
-                            max_item_width: null,
-                            max_item_height: null,
-                            max_item_weight: 150,
-                          }
-                        : {
-                            max_item_length: 1,
-                            max_item_width: 1,
-                            max_item_height: 1.5,
-                            max_item_weight: 25,
-                          },
-                      storage_layout: {
-                        ...project.storage_layout,
-                        system_type: e.target.value,
-                      },
-                    },
-                    true,
-                  );
-                }}
-              >
-                <option>AMR</option>
-                <option>Mini-load ASRS</option>
-                <option>Pallet ASRS</option>
-              </select>
-            </Field>
-            <div className="form-grid">
-              <Field label="Levels / rack">
-                <NumberInput
-                  type="number"
-                  min="1"
-                  max={Math.min(
-                    64,
-                    Math.floor(
-                      256 / (project.storage_layout.slots_per_level ?? 4),
-                    ),
-                  )}
-                  integer
-                  value={project.storage_layout.levels_per_rack ?? 3}
-                  onValue={(value) =>
-                    changeStorage({ levels_per_rack: Number(value) })
-                  }
-                />
-              </Field>
-              <Field label="Slots / level">
-                <NumberInput
-                  type="number"
-                  min="1"
-                  max={Math.min(
-                    64,
-                    Math.floor(
-                      256 / (project.storage_layout.levels_per_rack ?? 3),
-                    ),
-                  )}
-                  integer
-                  value={project.storage_layout.slots_per_level ?? 4}
-                  onValue={(value) =>
-                    changeStorage({ slots_per_level: Number(value) })
-                  }
-                />
-              </Field>
+        {planner.focus}
+        {planner.design && (
+          <div className="warehouse-facts">
+            <div>
+              <strong>{count(geometry?.summary?.rack_count)}</strong>
+              <span>Rack locations</span>
             </div>
-            <Field label="Rack height (m)">
-              <NumberInput
-                type="number"
-                min=".1"
-                step=".1"
-                value={project.storage_layout.rack_height_m ?? 3.1}
-                onValue={(value) =>
-                  changeStorage({ rack_height_m: Number(value) })
-                }
-              />
-            </Field>
-            <div className="config-divider" />
-            <h3>Standard slot envelope</h3>
-            <p className="muted">
-              Used for stock sizing and physical classification.
-            </p>
-            <div className="form-grid">
-              {Object.entries(envelope).map(([key, value]) => (
-                <Field
-                  key={key}
-                  label={`${key.replace("max_item_", "").replace(/^./, (x) => x.toUpperCase())} (${key.endsWith("weight") ? "kg" : "m"})`}
-                >
-                  <NumberInput
-                    type="number"
-                    min=".001"
-                    step=".01"
-                    value={Number(value)}
-                    onValue={(value) =>
-                      commit(
-                        {
-                          ...project,
-                          warehouse_storage_defaults: {
-                            ...envelope,
-                            [key]: Number(value),
-                          },
-                        },
-                        false,
-                      )
-                    }
-                  />
-                </Field>
-              ))}
+            <div>
+              <strong>{count(geometry?.summary?.workstation_count)}</strong>
+              <span>Workstations</span>
             </div>
-            <Field
-              label={
-                systemType === "AMR"
-                  ? "Whole-rack capacity (kg)"
-                  : "Machine carrying weight (kg)"
-              }
-            >
-              <NumberInput
-                type="number"
-                min=".001"
-                nullable
-                placeholder="Unbounded"
-                value={machine.max_item_weight ?? ""}
-                onValue={(value) =>
-                  commit({
-                    ...project,
-                    machine_carrying_capacity: {
-                      ...machine,
-                      max_item_weight: value,
-                    },
-                  })
-                }
-              />
-            </Field>
-            {systemType !== "AMR" && (
-              <details>
-                <summary>Machine envelope</summary>
-                {["length", "width", "height"].map((k) => (
-                  <Field key={k} label={`${k} (m)`}>
-                    <NumberInput
-                      type="number"
-                      min=".001"
-                      step=".01"
-                      nullable
-                      placeholder="Unbounded"
-                      value={machine[`max_item_${k}`] ?? ""}
-                      onValue={(value) =>
-                        commit({
-                          ...project,
-                          machine_carrying_capacity: {
-                            ...machine,
-                            [`max_item_${k}`]: value,
-                          },
-                        })
-                      }
-                    />
-                  </Field>
-                ))}
-              </details>
-            )}
-            <button
-              className="button full-width"
-              onClick={() => {
-                const p = structuredClone(project);
-                p.location_attributes ??= {};
-                for (const z of zones)
-                  p.location_attributes[z] = {
-                    ...p.location_attributes[z],
-                    ...envelope,
-                  };
-                commit(p);
-              }}
-            >
-              Apply envelope to all zones
-            </button>
-          </>
+            <div>
+              <strong>{assignedZones.size}</strong>
+              <span>Storage zones</span>
+            </div>
+            <div>
+              <strong>{count(geometry?.summary?.capacity)}</strong>
+              <span>Available cells</span>
+            </div>
+          </div>
         )}
-        {tab === "zones" && (
-          <>
-            <h3>Storage zone rules</h3>
-            <p className="muted">
-              Rack memberships and local rules stay authoritative.
-            </p>
-            <Field label="Zone ID">
-              <input
-                list="zone-ids"
-                value={zone}
-                onChange={(e) => setZone(e.target.value)}
-                placeholder="Z01"
-              />
-            </Field>
-            <p className="zone-count">
-              {
-                (geometry?.racks ?? []).filter((r: Row) => r.zone === zone)
-                  .length
-              }{" "}
-              racks in this zone
-            </p>
-            {["length", "width", "height", "weight"].map((k) => (
-              <Field
-                key={k}
-                label={`Maximum item ${k} (${k === "weight" ? "kg" : "m"})`}
-              >
-                <NumberInput
+        {planner.coverage}
+        {planner.design && (
+          <Panel
+            title="Point inspector"
+            subtitle={
+              selected
+                ? `Selected ${selected}`
+                : "Select a point on the map, or enter its grid coordinates."
+            }
+            className="point-panel"
+          >
+            <div className="form-grid columns-4">
+              <Field label="Column">
+                <input
                   type="number"
-                  min=".001"
-                  step=".01"
-                  placeholder="Unbounded"
-                  nullable
-                  value={zoneAttrs[`max_item_${k}`] ?? ""}
-                  onValue={(value) => editZone({ [`max_item_${k}`]: value })}
+                  min="0"
+                  value={column}
+                  onChange={(e) => setColumn(Number(e.target.value))}
                 />
               </Field>
-            ))}
-            <button
-              className="button full-width"
-              onClick={() => setTool("zone")}
-            >
-              <PaintBucket size={15} />
-              Paint rack membership
-            </button>
-            {customAttributes
-              .filter((attribute: Row) => attribute.enabled !== false)
-              .map((attribute: Row) => (
-                <Field key={attribute.key} label={attribute.label || attribute.key}>
-                  <select
-                    value={zoneAttrs[attribute.key] == null ? "" : String(zoneAttrs[attribute.key])}
-                    onChange={(event) => {
-                      try {
-                        const value = event.target.value;
-                        commit(writeLocationValue(
-                          project, [zoneId(zone)], attribute.key,
-                          value === "" ? undefined : value === "true",
-                        ));
-                      } catch (error) {
-                        onError((error as Error).message);
-                      }
-                    }}
-                  >
-                    <option value="">Unset</option>
-                    <option value="true">Yes</option>
-                    <option value="false">No</option>
-                  </select>
-                </Field>
-              ))}
-            <LocationAttributeValues
-              project={project}
-              geometry={geometry}
-              zones={zones}
-              definitions={customAttributes}
-              onChange={commit}
-            />
-            <details>
-              <summary>Advanced inherited attributes</summary>
-              <p className="muted">
-                Export the grid with its attribute definitions, active rules,
-                and location overrides.
-              </p>
+              <Field label="Row">
+                <input
+                  type="number"
+                  min="0"
+                  value={row}
+                  onChange={(e) => setRow(Number(e.target.value))}
+                />
+              </Field>
+              <Field label="Point role">
+                <select value={role} onChange={(e) => setRole(e.target.value)}>
+                  <option value="rack">Rack</option>
+                  <option value="workstation">Workstation</option>
+                  <option value="clear">Unmarked</option>
+                </select>
+              </Field>
+              <Field label="Endpoint ID">
+                <input
+                  value={endpoint}
+                  placeholder={`${role === "rack" ? "RACK" : "WS"}_${column}_${row}`}
+                  onChange={(e) => setEndpoint(e.target.value)}
+                />
+              </Field>
+            </div>
+            <div className="inline-actions">
               <button
                 className="button"
-                onClick={() => download("warehouse.grid.json", exportGridAttributes(project))}
+                disabled={disabled}
+                onClick={() => {
+                  const n = geometry?.nodes.find(
+                    (n: Row) => n.column === column && n.row === row,
+                  );
+                  if (n) {
+                    onSelect(n.id);
+                    setRole(n.role || "clear");
+                    setEndpoint(n.endpoint || "");
+                  } else onError("Choose an active grid point.");
+                }}
               >
-                Export grid JSON
+                Select point
               </button>
-            </details>
-          </>
+              <button
+                className="button"
+                disabled={disabled}
+                onClick={() => {
+                  const n = geometry?.nodes.find(
+                    (n: Row) => n.column === column && n.row === row,
+                  );
+                  if (!n) {
+                    onError("Choose an active grid point.");
+                    return;
+                  }
+                  const p = structuredClone(project);
+                  p.markers ??= [];
+                  p.location_attributes ??= {};
+                  p.markers = p.markers.filter(
+                    (m: Row) => m.column !== column || m.row !== row,
+                  );
+                  if (role !== "clear") {
+                    const id =
+                      endpoint.trim() ||
+                      `${role === "rack" ? "RACK" : "WS"}_${column}_${row}`;
+                    if (p.markers.some((m: Row) => m.endpoint_id === id)) {
+                      onError(
+                        "Endpoint IDs must be unique. Choose another endpoint ID.",
+                      );
+                      return;
+                    }
+                    p.markers.push({
+                      column,
+                      row,
+                      role,
+                      endpoint_id: id,
+                    });
+                  }
+                  p.zone_assignments ??= {};
+                  if (role !== "rack") delete p.zone_assignments[n.id];
+                  else if (
+                    n.role !== "rack" ||
+                    p.zone_assignments[n.id] !== null
+                  ) {
+                    let id;
+                    try {
+                      id = zoneId(zone);
+                    } catch (error) {
+                      onError((error as Error).message);
+                      return;
+                    }
+                    p.zone_assignments[n.id] = id;
+                    if (!Object.hasOwn(p.location_attributes, id))
+                      p.location_attributes[id] = {
+                        ...p.warehouse_storage_defaults,
+                      };
+                  }
+                  commit(p, true);
+                  onSelect(n.id);
+                }}
+              >
+                Apply point
+              </button>
+              {node && (
+                <button
+                  className="button text-danger"
+                  disabled={disabled}
+                  onClick={() => paint([node], "delete-point")}
+                >
+                  <Trash2 size={14} />
+                  Delete point
+                </button>
+              )}
+              <span className="muted">
+                Deleted points bridge their surviving neighbors.
+              </span>
+            </div>
+            {node && (
+              <details>
+                <summary>Edit physical coordinates and lane direction</summary>
+                <div className="form-grid columns-3">
+                  <Field label="X coordinate (m)">
+                    <NumberInput
+                      type="number"
+                      value={pointX}
+                      onValue={(value) => {
+                        setPointX(Number(value));
+                        return true;
+                      }}
+                    />
+                  </Field>
+                  <Field label="Y coordinate (m)">
+                    <NumberInput
+                      type="number"
+                      value={pointY}
+                      onValue={(value) => {
+                        setPointY(Number(value));
+                        return true;
+                      }}
+                    />
+                  </Field>
+                  <button
+                    className="button align-end"
+                    onClick={() => {
+                      const p = structuredClone(project);
+                      p.coordinate_overrides = (
+                        p.coordinate_overrides ?? []
+                      ).filter(
+                        (o: Row) =>
+                          o.column !== node.column || o.row !== node.row,
+                      );
+                      p.coordinate_overrides.push({
+                        column: node.column,
+                        row: node.row,
+                        x: pointX,
+                        y: pointY,
+                      });
+                      commit(p, true);
+                    }}
+                  >
+                    Move point
+                  </button>
+                </div>
+                <p className="muted">Connected lanes</p>
+                {(geometry?.lanes ?? [])
+                  .filter(
+                    (l: Row) =>
+                      geometry?.nodes[l[0]]?.id === node.id ||
+                      geometry?.nodes[l[1]]?.id === node.id,
+                  )
+                  .map((l: Row) => {
+                    const {
+                      start: a,
+                      end: b,
+                      key,
+                    } = lanePair(geometry!.nodes[l[0]], geometry!.nodes[l[1]]);
+                    return (
+                      <div className="lane-row" key={key}>
+                        <span>
+                          {a.id} — {b.id}
+                        </span>
+                        <select
+                          aria-label={`Direction from ${a.id} to ${b.id}`}
+                          value={laneDirections(project).get(key) ?? "both"}
+                          onChange={(e) => {
+                            commit(
+                              setLaneDirection(
+                                project,
+                                a,
+                                b,
+                                e.target.value as LaneDirection,
+                              ),
+                            );
+                          }}
+                        >
+                          <option value="both">Both directions</option>
+                          <option value="forward">
+                            {a.id} → {b.id}
+                          </option>
+                          <option value="reverse">
+                            {b.id} → {a.id}
+                          </option>
+                        </select>
+                        <button
+                          className="icon-button"
+                          aria-label={`Delete lane ${a.id} to ${b.id}`}
+                          onClick={() => {
+                            commit(deleteLane(project, a, b));
+                          }}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    );
+                  })}
+              </details>
+            )}
+          </Panel>
         )}
-        {tab === "attributes" && (
-          <LayoutAttributes
+      </div>
+      <aside className="configuration-panel">
+        {planner.validating && rack && !invalid && !updating && (
+          <RackInspector
+            key={rack.id}
+            rack={rack}
             project={project}
-            definitions={customAttributes}
-            onChange={commit}
-            onImport={(file) => onImport(file, "attributes")}
-            onConfigure={() => setTab("zones")}
-            disabled={disabled}
+            plan={planner.plan}
+            close={() => onSelect("")}
           />
         )}
-        {tab === "grid" && (
+        {planner.active && (
+          <AllocationButton
+            sameSkuLimit={sameSkuLimit}
+            sizing={sizing}
+            {...{
+              project,
+              geometry,
+              attributes,
+              stock,
+              stockValid,
+              missing,
+              invalid,
+              updating,
+            }}
+            plan={planner.plan}
+            confirm={planner.confirmAllocation}
+          />
+        )}
+        {!planner.design && planner.panel}
+        <div className="planning-summary">
+          {planner.design && (
+            <div className="rack-summary">
+              <div className="rack-metrics">
+                <div>
+                  Minimum racks
+                  <strong>
+                    {minimumRacks == null ? "—" : count(minimumRacks)}
+                  </strong>
+                </div>
+                <div>
+                  Racks on grid<strong>{count(racks.length)}</strong>
+                </div>
+              </div>
+              {minimumRacks != null ? (
+                <>
+                  <p>
+                    {planner.plan.levels.length
+                      ? "Separate racks for each Level 1 branch."
+                      : "Based on total slots."}
+                    {rackLevels.length > 1 && dedicated != null && (
+                      <>
+                        {" "}
+                        <b>{count(dedicated)} racks</b> if all final branches
+                        use separate racks.
+                      </>
+                    )}
+                  </p>
+                  {racks.length < minimumRacks && (
+                    <p className="text-danger">
+                      Add at least {count(minimumRacks - racks.length)} more
+                      racks.
+                    </p>
+                  )}
+                </>
+              ) : (
+                <p>
+                  {stockValid
+                    ? "Complete missing SKU requirements to calculate the minimum."
+                    : "Update stock requirements to calculate the minimum."}
+                </p>
+              )}
+              {!!rackLevels.length && (
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={planner.showCapacity}
+                >
+                  View attribute capacity
+                </button>
+              )}
+            </div>
+          )}
+          <strong>{count(profileCount)} SKU profiles</strong>
+          <p>
+            {project.storage_layout.system_type} ·{" "}
+            {project.storage_layout.levels_per_rack} levels ×{" "}
+            {project.storage_layout.slots_per_level} slots
+          </p>
+          {stockStale ? (
+            <p className="text-danger" role="alert">
+              Storage settings changed. Update stock before generating.
+            </p>
+          ) : (
+            stockValid &&
+            requiredSlots > 0 && (
+              <p>
+                {count(requiredSlots)} required slots ·{" "}
+                {count(geometry?.summary.capacity)} available
+              </p>
+            )
+          )}
+          <button type="button" className="text-button" onClick={onStock}>
+            {stockStale
+              ? "Update stock requirements"
+              : "Review storage and hierarchy"}
+          </button>
+        </div>
+        {planner.design && (
           <>
             <Field label="Warehouse name">
               <input
@@ -953,7 +872,8 @@ export function WarehouseStep({
             </Field>
             <h3>Warehouse dimensions</h3>
             <p className="muted">
-              Creating a new grid clears existing markers and lanes.
+              Draw racks and stations or import a grid. Use the Zone tool to
+              group racks before assigning attributes.
             </p>
             <div className="form-grid">
               {[
@@ -998,19 +918,29 @@ export function WarehouseStep({
               Create grid
             </button>
             <div className="config-divider" />
-            <UploadButton
-              label="Import grid JSON"
-              accept=".json"
-              onFile={(f) => onImport(f, "grid")}
-              disabled={disabled}
-            />
-            <button
-              className="button full-width"
-              onClick={() => download("warehouse.grid.json", exportGridAttributes(project))}
-            >
-              <Download size={15} />
-              Export grid JSON
-            </button>
+            <details>
+              <summary>Zone defaults</summary>
+              <p className="muted">
+                Set all zone limits to the standard slot envelope. Individual
+                overrides below the zone stay in place.
+              </p>
+              <button
+                className="button full-width"
+                onClick={() => {
+                  const location_attributes = {
+                    ...project.location_attributes,
+                  };
+                  for (const z of zones)
+                    location_attributes[z] = {
+                      ...location_attributes[z],
+                      ...envelope,
+                    };
+                  commit({ ...project, location_attributes });
+                }}
+              >
+                Apply envelope to all zones
+              </button>
+            </details>
             <button
               className="button full-width"
               disabled={!geometry?.building || updating || invalid}
@@ -1029,6 +959,47 @@ export function WarehouseStep({
         )}
       </aside>
       <dialog
+        ref={zoneConfirmRef}
+        className="help-dialog"
+        aria-labelledby="reset-zones-title"
+      >
+        <div className="dialog-inner">
+          <h2 id="reset-zones-title">Reset zone allocation?</h2>
+          <p>
+            This clears all zone and aisle assignments, local rules and location
+            limits. Racks, stations, lanes, warehouse defaults, SKU profiles and
+            hierarchy levels stay in place.
+          </p>
+          <p>
+            All racks will be unassigned. Start again with Z01 or enter a new
+            zone ID. You can undo this reset.
+          </p>
+          <div className="dialog-actions">
+            <button
+              className="button"
+              autoFocus
+              onClick={() => zoneConfirmRef.current?.close()}
+            >
+              Cancel
+            </button>
+            <button
+              className="button primary"
+              disabled={!geometry || invalid || updating}
+              onClick={() => {
+                if (!geometry || !commit(clearZones(project, geometry))) return;
+                planner.reset();
+                setZone("Z01");
+                setReviewAisles(false);
+                setEraseZone(false);
+                zoneConfirmRef.current?.close();
+              }}
+            >
+              Reset all zones
+            </button>
+          </div>
+        </div>
+      </dialog>
+      <dialog
         ref={gridConfirmRef}
         className="help-dialog"
         aria-labelledby="replace-grid-title"
@@ -1046,8 +1017,10 @@ export function WarehouseStep({
             spacing.
           </p>
           <p>
-            Existing racks, workstations, moved or deleted points and lane rules
-            will be cleared. You can undo this change.
+            Existing racks, workstations, zone assignments, local rules, moved
+            or deleted points and lane rules will be cleared. Storage settings,
+            SKU profiles and hierarchy levels stay in this workspace. You can
+            undo this change.
           </p>
           <div className="dialog-actions">
             <button
@@ -1068,6 +1041,9 @@ export function WarehouseStep({
                       grid: { ...project.grid, ...pendingGrid },
                       markers: [],
                       zone_assignments: {},
+                      aisle_assignments: {},
+                      aisle_mode: undefined,
+                      location_attributes: { Z01: { ...envelope } },
                       deleted_positions: [],
                       deleted_lanes: [],
                       added_lanes: [],
@@ -1092,60 +1068,5 @@ export function WarehouseStep({
         </div>
       </dialog>
     </fieldset>
-  );
-}
-
-function NumberInput({
-  value,
-  onValue,
-  min,
-  max,
-  integer = false,
-  nullable = false,
-  ...props
-}: Omit<InputHTMLAttributes<HTMLInputElement>, "value" | "onChange"> & {
-  value: number | string;
-  onValue: (value: number | null) => boolean;
-  integer?: boolean;
-  nullable?: boolean;
-}) {
-  const [draft, setDraft] = useState(String(value)),
-    [valid, setValid] = useState(true);
-  useEffect(() => {
-    setDraft(String(value));
-    setValid(true);
-  }, [value]);
-  return (
-    <input
-      {...props}
-      min={min}
-      max={max}
-      value={draft}
-      aria-invalid={!valid && draft !== ""}
-      onChange={(e) => {
-        const raw = e.target.value;
-        setDraft(raw);
-        const n = numericDraft(
-          raw,
-          min == null ? undefined : Number(min),
-          max == null ? undefined : Number(max),
-          integer,
-        );
-        if (n === null && !(nullable && raw === "")) {
-          setValid(false);
-          return;
-        }
-        setValid(onValue(n));
-      }}
-      onBlur={() => {
-        if (!valid) {
-          setDraft(String(value));
-          setValid(true);
-        }
-      }}
-      onKeyDown={(e) => {
-        if (e.key === "Enter") e.currentTarget.blur();
-      }}
-    />
   );
 }

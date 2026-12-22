@@ -25,6 +25,12 @@ export const defaultSettings: Settings = {
   ergonomic_weight_heuristic: true,
   store_workstation_mapping: {},
 };
+export const standardSlot = {
+  max_item_length: 1.9,
+  max_item_width: 0.5,
+  max_item_height: 1,
+  max_item_weight: 12.5,
+};
 export const physicalKeys = [
   "max_item_length",
   "max_item_width",
@@ -66,17 +72,15 @@ export function attributeRows(rows: Row[]): Record<string, Row> {
       throw new Error("Attribute CSV contains a blank or duplicate SKU");
     const req: Row = {};
     for (const [column, value] of Object.entries(row)) {
-      if (column === "sku" || value === "" || value == null) continue;
+      if (column === "sku") continue;
       const source = column.toLowerCase().replace(/^req_/, ""),
         key = aliases[source] ?? source;
-      if (
-        !/^[a-z][a-z0-9_]*$/.test(key) ||
-        ["__proto__", "constructor", "prototype"].includes(key)
-      )
-        throw new Error(`Invalid attribute key: ${key}`);
+      // Only blank SKU flags default to No. Measurements stay missing.
+      const blank = value == null || String(value).trim() === "";
+      if (blank && physicalKeys.includes(key)) continue;
       if (Object.hasOwn(req, key))
         throw new Error(`Two columns map to attribute ${key}`);
-      req[key] = parseRequirement(key, value);
+      req[key] = parseRequirement(key, blank ? false : value);
     }
     result[sku] = req;
   }

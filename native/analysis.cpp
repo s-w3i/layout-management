@@ -1,4 +1,5 @@
 #include "model.hpp"
+#include "rack_sizing.hpp"
 #include <chrono>
 #include <regex>
 
@@ -100,87 +101,6 @@ static json velocity_rows(const std::map<std::string, Demand> &totals,
   return rows;
 }
 
-struct Box {
-  int l = 1, s = 1;
-  double weight = 0;
-};
-static std::vector<std::vector<int>> placements(int l, int s, int levels,
-                                                int slots) {
-  std::vector<std::vector<int>> all;
-  for (int a = 0; a + l <= levels; ++a)
-    for (int b = 0; b + s <= slots; ++b) {
-      std::vector<int> cells;
-      for (int i = 0; i < l; ++i)
-        for (int j = 0; j < s; ++j)
-          cells.push_back((a + i) * slots + b + j);
-      all.push_back(cells);
-    }
-  return all;
-}
-static std::pair<int, bool> rack_count(std::vector<Box> loads, int levels,
-                                       int slots, double maximum) {
-  if (loads.empty())
-    return {0, true};
-  int capacity = levels * slots;
-  for (auto &b : loads)
-    if (b.l > levels || b.s > slots || b.weight > maximum + 1e-9)
-      return {0, false};
-  bool simple = true;
-  double totalWeight = 0;
-  int totalArea = 0;
-  for (auto &b : loads) {
-    totalWeight += b.weight;
-    totalArea += b.l * b.s;
-    simple =
-        simple && b.l == 1 && b.s == 1 && b.weight <= maximum / capacity + 1e-9;
-  }
-  if (simple)
-    return {int((loads.size() + capacity - 1) / capacity), true};
-  std::stable_sort(loads.begin(), loads.end(), [&](const Box &a, const Box &b) {
-    return std::tuple{a.l * a.s / double(capacity),
-                      std::isfinite(maximum) ? a.weight / maximum : 0., a.l,
-                      a.s, a.weight} >
-           std::tuple{b.l * b.s / double(capacity),
-                      std::isfinite(maximum) ? b.weight / maximum : 0., b.l,
-                      b.s, b.weight};
-  });
-  struct Bin {
-    std::vector<bool> used;
-    double weight = 0;
-    int occupied = 0;
-  };
-  std::vector<Bin> bins;
-  for (auto &box : loads) {
-    std::tuple<int, double, int, int> best{capacity + 1, INF, -1, -1};
-    auto ps = placements(box.l, box.s, levels, slots);
-    for (int i = 0; i < int(bins.size()); ++i)
-      if (bins[i].weight + box.weight <= maximum + 1e-9)
-        for (int j = 0; j < int(ps.size()); ++j) {
-          bool free = true;
-          for (int cell : ps[j])
-            free = free && !bins[i].used[cell];
-          if (free)
-            best = std::min(
-                best, std::tuple{capacity - bins[i].occupied - box.l * box.s,
-                                 maximum - bins[i].weight - box.weight, i, j});
-        }
-    int i = std::get<2>(best), j = std::get<3>(best);
-    if (i < 0) {
-      bins.push_back({std::vector<bool>(capacity), 0, 0});
-      i = int(bins.size()) - 1;
-      j = 0;
-    }
-    for (int cell : ps[j])
-      bins[i].used[cell] = true;
-    bins[i].weight += box.weight;
-    bins[i].occupied += box.l * box.s;
-  }
-  int lower = int(std::ceil(totalArea / double(capacity)));
-  if (std::isfinite(maximum))
-    lower = std::max(lower, int(std::ceil(totalWeight / maximum)));
-  return {int(bins.size()), int(bins.size()) == lower};
-}
-
 json calculate_stock(const json &request) {
   auto settings = object(request, "settings");
   auto data = object(request, "orders");
@@ -196,12 +116,17 @@ json calculate_stock(const json &request) {
   for (auto &row : velocity)
     velocityBySku[text(row, "sku")] = row;
   json rows = json::array(), combinations = json::array();
-  std::map<std::string, std::vector<Box>> groupLoads;
+  std::map<std::string, std::vector<Box>> groupLoads, rootLoads;
   std::map<std::string, json> groups;
   std::vector<std::string> keys;
-  for (auto &k : array(settings, "combination_attributes"))
-    keys.push_back(str(k));
-  if (keys.empty())
+  if (g.hierarchy_confirmed) {
+    for (auto &group : g.hierarchy)
+      keys.insert(keys.end(), group.begin(), group.end());
+  } else {
+    for (auto &k : array(settings, "combination_attributes"))
+      keys.push_back(str(k));
+  }
+  if (!g.hierarchy_confirmed && keys.empty())
     for (auto &d : g.catalog)
       if (text(d, "value_type") == "boolean" &&
           text(d, "key") != "oversize_capable" && flag(d, "enabled", true))
@@ -220,6 +145,11 @@ json calculate_stock(const json &request) {
   slot.update(override);
   double slotMax = cap(slot, PHYSICAL[3]),
          rackMax = g.amr ? cap(g.machine, PHYSICAL[3]) : INF;
+  StockPacking packing{g.levels, g.slots,
+                       integer(settings, "maximum_same_sku_slots_per_rack",
+                               g.levels * g.slots, 1, 256),
+                       rackMax};
+  int excluded = 0, unresolved = 0, verifiedSlots = 0, verifiedSkus = 0;
   for (auto &[sku, t] : totals) {
     json req = attributes.contains(sku) ? attributes[sku] : t.req;
     auto p = profile(req, g);
@@ -306,31 +236,40 @@ json calculate_stock(const json &request) {
           "Stock calculation exceeds one million physical cells; review "
           "missing dimensions or quantities");
     int loadCount = span > 0 ? int(std::ceil(requiredSlots / double(span))) : 0;
-    for (int i = 0; i < loadCount; ++i)
-      boxes.push_back({vl, hs,
-                       (slotted / loadCount + (i < slotted % loadCount)) *
-                           std::max(0., weight)});
-    auto [racks, proven] = rack_count(boxes, g.levels, g.slots, rackMax);
-    if (weight <= 0 && status.starts_with("CALCULATED"))
-      status = "CALCULATED_UNVERIFIED_PHYSICAL";
-    else if (loadCount && !proven)
-      status =
-          racks ? "CALCULATED_FEASIBLE_RACK_UPPER_BOUND" : "ITEM_DOES_NOT_FIT";
+    if (p.verified()) {
+      for (int i = 0; i < loadCount; ++i)
+        boxes.push_back(
+            {vl, hs, (slotted / loadCount + (i < slotted % loadCount)) * weight,
+             int(rows.size()), p.overweight()});
+    }
+    auto racks = packing.count(boxes);
+    if (!p.verified() && status.starts_with("CALCULATED")) {
+      if (weight <= 0)
+        status = "CALCULATED_UNVERIFIED_PHYSICAL";
+    } else if (!racks.possible)
+      status = "ITEM_DOES_NOT_FIT";
+    else if (!racks.exact())
+      status = "CALCULATED_FEASIBLE_RACK_UPPER_BOUND";
     row.update(
         {{"units_per_slot", units},
          {"slots_per_unit", span},
          {"required_slots",
           status == "ITEM_DOES_NOT_FIT" ? json(nullptr) : json(requiredSlots)},
-         {"required_racks", racks},
+         {"required_racks", p.verified() && status != "ITEM_DOES_NOT_FIT"
+                                ? json(racks.upper)
+                                : json(nullptr)},
          {"occupied_level_span", vl},
          {"occupied_horizontal_slot_span", hs},
          {"rack_calculation_status", status}});
     json signature = json::object();
+    bool complete = true;
     std::string label;
     for (auto &k : keys) {
       json val = k == "oversize"   ? json(p.reserve())
                  : req.contains(k) ? req[k]
                                    : json(nullptr);
+      if (g.hierarchy_confirmed && !val.is_boolean())
+        complete = false;
       signature[k] = val;
       if (!label.empty())
         label += " · ";
@@ -340,6 +279,26 @@ json calculate_stock(const json &request) {
     if (label.empty())
       label = "all SKUs";
     row["attribute_combination"] = label;
+    if (!p.verified()) {
+      ++excluded;
+      rows.push_back(row);
+      continue;
+    }
+    if (!complete || status == "ITEM_DOES_NOT_FIT") {
+      ++unresolved;
+      rows.push_back(row);
+      continue;
+    }
+    // Only the first user level requires separate racks. Lower-level
+    // attributes (including physical storage) can share a rack.
+    std::string root;
+    if (!g.hierarchy.empty())
+      for (const auto &k : g.hierarchy.front())
+        root += flag(req, k) ? '1' : '0';
+    auto &pool = rootLoads[root];
+    pool.insert(pool.end(), boxes.begin(), boxes.end());
+    verifiedSlots += requiredSlots;
+    ++verifiedSkus;
     auto key = signature.dump();
     if (!groups.count(key))
       groups[key] = {
@@ -350,21 +309,38 @@ json calculate_stock(const json &request) {
     gr["sku_count"] = num(gr, "sku_count") + 1;
     gr["total_required_ea"] = num(gr, "total_required_ea") + slotted;
     gr["required_slots"] = num(gr, "required_slots") + requiredSlots;
-    if (status == "ITEM_DOES_NOT_FIT" || weight <= 0)
-      gr["unresolved_skus"] = num(gr, "unresolved_skus") + 1;
     groupLoads[key].insert(groupLoads[key].end(), boxes.begin(), boxes.end());
     rows.push_back(row);
   }
+  RackCount pooled, dedicated;
+  for (auto &[key, loads] : rootLoads)
+    pooled.add(packing.count(std::move(loads)));
   for (auto &[key, gr] : groups) {
-    auto [racks, proven] =
-        rack_count(groupLoads[key], g.levels, g.slots, rackMax);
-    gr["required_racks"] = racks;
-    gr["minimum_proven"] = proven;
+    const auto result = packing.count(std::move(groupLoads[key]));
+    result.write(gr);
+    dedicated.add(result);
     combinations.push_back(gr);
   }
-  return {{"rows", rows},         {"combinations", combinations},
-          {"settings", settings}, {"date_start", first},
-          {"date_end", last},     {"observation_days", days}};
+  json sizing = {{"excluded_skus", excluded},
+                 {"unresolved_skus", unresolved},
+                 {"included_skus", verifiedSkus},
+                 {"required_slots", verifiedSlots},
+                 {"same_sku_limit", packing.same_limit},
+                 {"dedicated", json::object()}};
+  if (unresolved) {
+    pooled.possible = false;
+    dedicated.possible = false;
+    sizing["required_slots"] = nullptr;
+  }
+  pooled.write(sizing);
+  dedicated.write(sizing["dedicated"]);
+  return {{"rows", rows},
+          {"combinations", combinations},
+          {"sizing", sizing},
+          {"settings", settings},
+          {"date_start", first},
+          {"date_end", last},
+          {"observation_days", days}};
 }
 
 json analyze(const json &request) {

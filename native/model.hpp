@@ -123,10 +123,14 @@ struct Rack {
   int node = 0, rank = 0;
   std::string id, endpoint, zone, aisle, bay;
   double x = 0, y = 0, distance = INF;
+  double service_round_trip = INF;
+  std::string service_station;
   std::vector<std::string> stations;
 };
 struct Geometry {
   json project, building, local, catalog, standard, machine;
+  bool hierarchy_confirmed = false;
+  std::vector<std::vector<std::string>> hierarchy;
   std::vector<Node> nodes;
   std::vector<std::tuple<int, int, bool>> lanes;
   std::vector<std::vector<std::pair<int, double>>> graph, reverse;
@@ -139,7 +143,9 @@ struct Geometry {
 struct Profile {
   std::string status = "COMPLETE", kind = "STANDARD", missing_type;
   bool dimensions_known = false;
-  bool volumetric = false, weight_disabled = false, enabled = true;
+  bool weight_known = false;
+  bool verified() const { return dimensions_known && weight_known; }
+  bool volumetric = false, enabled = true;
   json missing = json::array(), values = json::object();
   bool exception() const {
     return kind != "STANDARD" && kind != "NOT_EVALUATED";
@@ -156,11 +162,12 @@ struct Cell {
   int rack = 0, level = 0, slot = 0;
   std::string address, buffer, static_address, unit, dynamic;
   json attrs;
+  std::string classification;
 };
 struct Load {
   json source, requirements;
   Profile profile;
-  std::string sku, id, velocity;
+  std::string sku, id, velocity, classification;
   int index = 1, count = 1, abc_rank = 0;
   double quantity = 0, weight = 0, frequency = 0;
   std::vector<int> cells;

@@ -8,6 +8,7 @@ import {
   setLaneDirection,
   stockGeometryKey,
   numericDraft,
+  gridDragSelection,
   nextGridPoint,
   validateGrid,
   zoneId,
@@ -171,6 +172,67 @@ test("numeric drafts tolerate clearing and incomplete input without committing z
   assert.equal(numericDraft("-2"), -2);
   assert.equal(numericDraft("65", 1, 64), null);
 });
+test("dragging from blank space selects touched racks in either direction", () => {
+  const nodes = [
+    { x: 30, y: 20, role: "rack" },
+    { x: 50, y: 20, role: "rack" },
+    { x: 70, y: 20, role: "workstation" },
+    { x: 90, y: 20, role: "" },
+    { x: 30, y: 40, role: "rack" },
+    { x: 110, y: 20, role: "rack" },
+  ];
+  const viewport = { width: 100, height: 60 };
+  const from = { x: 5, y: 5 },
+    to = { x: 125, y: 28 };
+  for (const [start, end] of [
+    [from, to],
+    [to, from],
+  ]) {
+    const box = gridDragSelection(
+      nodes,
+      (n) => ({ x: n.x, y: n.y }),
+      start,
+      end,
+      viewport,
+      6,
+      true,
+    );
+    assert.deepEqual(box.targets, nodes.slice(0, 2));
+  }
+  const points = gridDragSelection(
+    nodes,
+    (n) => ({ x: n.x, y: n.y }),
+    from,
+    to,
+    viewport,
+    6,
+    false,
+  );
+  assert.deepEqual(points.targets, nodes.slice(0, 4));
+});
+
+test("a narrow sweep uses visible marker edges after zoom and pan", () => {
+  const nodes = [
+    { x: 1, y: 2, role: "rack" },
+    { x: 2, y: 2, role: "rack" },
+    { x: 2, y: 3, role: "rack" },
+  ];
+  const screen = (n: Row) => ({ x: 10 + 30 * n.x, y: 100 - 20 * n.y });
+  const sweep = (x: number, y: number, endX: number, endY: number) =>
+    gridDragSelection(
+      nodes,
+      screen,
+      { x, y },
+      { x: endX, y: endY },
+      { width: 120, height: 100 },
+      7,
+      true,
+    ).targets;
+  assert.deepEqual(sweep(46, 54, 64, 54), nodes.slice(0, 2));
+  assert.deepEqual(sweep(76, 66, 76, 38), nodes.slice(1));
+  assert.deepEqual(sweep(36, 50, 78, 50), []);
+});
+
 test("keyboard navigation skips deleted points without jumping across rows", () => {
   const nodes = [
     { column: 0, row: 0 },

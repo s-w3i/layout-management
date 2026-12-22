@@ -66,7 +66,73 @@ Use a browser with WebGL 2 support for the 3D view.
 
 ## Load the supplied data
 
-During warehouse setup, import a `.grid.json` file from `resources/map/amr/` or `resources/map/asrs/`. Load the original input files from `resources/data/` and `resources/others/` for demand and stock setup.
+1. In **Data preparation**, import `resources/data/Sample Data.xlsx` and import `resources/data/medicine_sku_attributes.csv` once under **SKU data completeness**. Choose **Analyze demand**. Review missing details and complete them or choose **Proceed without changes**. Use **Replace CSV** only when the source data changes.
+2. In **Stock requirements**, choose the storage system, rack and slot specifications, carrying limits and coverage days. Review the hierarchy below and choose **Calculate requirements**. You can size stock before adding racks or workstations.
+3. In **Warehouse grid**, create a grid or import a `.grid.json` from `resources/map/amr/` or `resources/map/asrs/`. A grid with its own equipment settings updates calculated stock automatically when the inputs are current. A grid without equipment settings uses the specifications from step 1. If you supplied a stock CSV, review any changes to capacity and provide matching stock quantities. The workspace keeps its SKU profiles and confirmed levels.
+4. Use **Assign attributes** to set zone and child rules, then **Validate** to check capacity and missing assignments. Choose **Generate layout** and check placement results in **Review & export**.
+
+## Read the stock calculation
+
+Choose **Stock requirements → Calculate requirements** after setting the equipment, coverage days and hierarchy. The stock list includes all demand. **Required slots** counts verified SKU loads after purchasing-unit rounding, including every cell in each calculated multi-slot footprint. SKUs with incomplete physical measurements remain visible and unassigned. Missing branch values or loads that cannot fit block a complete total.
+
+**Minimum racks** allows child branches to share a rack within each Level 1 group. **Dedicated racks** reserves separate racks for each final combination, including the physical class. These are alternative counts for the same stock. Both assume full racks, fixed load footprints, suitable local storage limits and the configured maximum slots per SKU per rack. The model checks AMR rack weight and the starting shelf for overweight loads.
+
+An exact count requires a feasible packing and proof that fewer racks cannot work. When the search cannot close the gap, the page shows a range from the proven lower bound to a feasible packing. Grid gaps, fixed locations and local restrictions can require more racks. Generate a layout to verify placement on a specific map.
+
+## Configure the attribute hierarchy
+
+1. In **Stock requirements → Attribute hierarchy**, open **Review hierarchy**. The editor uses saved levels when available. **Auto suggest** looks for relationships among enabled Boolean columns without relying on their names. Review these patterns against your storage rules.
+2. Drag attributes between levels or use the dropdowns. Use the arrows to move a whole level. Moving a rule to **Unassigned** disables it while preserving its saved location values. Dimensions, weight and oversize handling stay separate.
+3. Check the branch preview. Parent totals include their children. Capacity counts physical slots matching the selected levels before weight, footprint and rack constraints. The slot-based rack estimate is a lower bound. Recalculate stock to check the minimum for each combination.
+4. Choose **Apply hierarchy** to save the rules and invalidate the old placement result. Review conflicts before applying. Earlier grids keep their previous behavior until you apply a hierarchy.
+5. In **Warehouse grid → Assign attributes**, select one or more zones and apply all level 1 values. Select one or more aisles, racks, rack levels or slots. Set as many child levels as needed and click **Apply** once. For example, a rack can inherit Chilled from its zone and store both Flammable and Tablet. You can change Tablet later without re-entering Flammable. For any hierarchy depth, earlier levels must be inherited or set at that same location before saving. Inherited values remain locked.
+
+### Detect and review rack aisles
+
+1. After drawing zones, open **Warehouse grid → Design → Aisles**. The first preview suggests rack lines. A previously confirmed map opens with its saved assignments. Choose **Auto detect aisles** to recalculate them.
+2. Each aisle belongs to one zone. Automatic detection follows one grid row or column at a time. A gap can be empty, deleted or part of a crossing. Racks on either side can still share an address prefix. Racks facing each other across a corridor form separate lines. Aisle edits never add travel lanes.
+3. **Automatic direction** uses nearby rack runs and parallel access lanes to infer orientation, then joins aligned racks across gaps. When at least 90% of racks follow one direction and there is only one perpendicular line, it uses the dominant direction throughout. Choose **Mixed directions** to keep the perpendicular line, or choose **Vertical only** or **Horizontal only** to use a single direction. Each change creates a new draft and **Undo edit** restores the previous draft.
+4. Filter by **Needs review** to check ambiguous lines and individual racks. Click a rack on the map, drag across several, or click a whole line in the list. Ctrl/Command-click adds or removes racks.
+5. Under **Assign to aisle**, choose an aligned aisle, select **Other aisles in this zone**, or use **Create new aisle** for a straight selection. To select a destination visually, choose **Pick on map** and click a rack or an entry in the aisle list. The map shows the destination in orange and keeps your selected racks in blue.
+6. If the destination would span multiple rows and columns, review the warning and check **Allow a custom aisle**. Choose **Apply** to update the draft. The racks keep their physical positions and travel lanes. **Undo edit** reverses the change. **Make one aisle** groups aligned racks. **Separate racks** gives each selected rack its own aisle.
+7. **Confirm aisles** updates addresses in one undoable edit. Shared rules stay on the aisle. Where previous aisle rules differ, those values follow the individual racks. Shelf and slot rules keep their original rack. **Cancel** leaves all addresses unchanged. A saved custom aisle reopens as **Custom**. Running automatic detection again proposes straight lines and can replace custom groups if confirmed. After adding racks to a reviewed grid, review the new racks and join them manually or run detection again.
+
+### Suggest child assignments (optional)
+
+1. In **Warehouse grid → Assign attributes**, set every Level 1 field for every zone containing racks. Use the actual facility boundaries for values such as Chilled and Ambient. An explicit No counts as a value. Unset does not.
+2. Choose an **Allocation mode**. **Minimum racks** lets child combinations share a rack using shelf and slot rules. **Dedicated racks** keeps each final combination on separate racks. The numbers beside each mode are targets for full racks. A shortage of suitable positions or existing assignments may change the number needed.
+3. Check **Replan existing child rules** for a fresh allocation. Leave it unchecked to retain existing assignments and fill gaps. Both modes preserve zone rules, local storage limits and oversize capability.
+4. Choose **Auto suggest allocation**. Review the assigned, unassigned and shared rack counts and the number of mixed aisles. Select one or more aisles, racks, rack levels or slots. Each local attribute level has its own controls. For example, if a rack inherits Chilled and stores both Flammable and Tablet, you can change Tablet directly. Inherited values stay locked. For a selection of multiple locations, the panel shows choices shared by all of them. Complete earlier levels first on an empty location. Use **View capacity** to check for shortages and **Undo draft edit** to reverse a change.
+5. **Reset child attributes** clears the selected locations’ local child rules in the draft. It preserves inherited rules, physical limits and oversize capability. Check **Include lower locations** to also reset assignments stored below the selection. The count shows how many locations will change. Use **Undo draft edit** to restore them together.
+6. **Cancel** discards the draft. **Confirm allocation** applies it as one undoable warehouse edit. Run **Validate** and check actual placements after generation.
+
+Auto Suggest uses two steps within each Level 1 group.
+
+- **Open racks by travel distance.** Prefer the shortest return trip to a single workstation using the directed lanes and their lengths in metres. Loaded AMRs cannot pass through another rack. At equal distances, prefer an aisle already holding the same attributes when compatible racks are available. Use address order for remaining ties and when there are no workstations. Saved assignments and physical eligibility take priority. Only actual ASRS buffers count.
+- **Group attributes by aisle.** Group matching child combinations within each zone and aisle while keeping the same number of racks at each travel distance. Extend saved assignments first. If an aisle must contain different combinations, prefer those with the most inherited levels in common. A mixed aisle contains more than one assigned child combination. Unassigned racks do not count toward that total.
+
+The draft stops assigning child rules once demand is covered. Surplus racks in each group remain gray and retain their zone membership and Level 1 values. They cannot receive stock until the remaining levels are assigned. Auto Suggest does not move racks between temperature groups or change the travel scoring used by layout generation.
+
+### Work with the warehouse grid
+
+In **Design → Zone** or **Assign attributes**, start a drag in empty space and sweep over the edges of the racks you want. The blue outline and live count preview which racks the rectangle touches. Release to apply the zone or select locations at the current attribute scope. In aisle mode, touching one rack selects its entire aisle.
+
+- **Design** creates or imports a floor plan. Draw racks and stations, use the Zone tool to change rack membership, and edit lanes or coordinates through the point inspector. Changing a zone membership changes the inherited rules. Edited grids keep aisle IDs in `aisle_assignments` so a new column does not renumber existing aisles. Legacy maps still load using their original column order.
+- In **Design → Zone**, choose **Erase zone** and click a rack or drag over several. This clears their assignments and removes local rules on those racks and any emptied aisles or zones. **Reset zone allocation** clears all assignments and location rules after confirmation and returns to **Assign zone** with `Z01` ready. Both edits keep the physical grid and support Undo. Assign each white rack a zone before auto allocation or layout generation. Grid JSON stores a cleared assignment as `null` because a missing entry defaults to `Z01` on older grids.
+- **Assign attributes** uses the same map. Click a rack to select its whole zone, aisle or rack according to the active selection mode. Drag a rectangle or use Ctrl/Command-click to toggle multiple targets. For keyboard access, use the arrow keys and Enter on the map or the searchable **Find** list with checkboxes. For rack levels and slots, choose the numbers before selecting racks. Only real ASRS buffers count.
+- Choose a branch or set individual attributes. Check the affected locations and apply once. A conflict rejects the entire edit. To remove a local rule, open **Local limits and overrides** on its source location. Undo and redo treat a bulk edit as one action.
+- **Design → View attribute capacity** shows the minimum rack count beside the number drawn. The minimum rounds demand up to full racks separately for each Level 1 branch. Without a hierarchy it uses total slot demand. Both estimates also account for overweight loads sharing a single starting shelf per rack. Choose a level to see the total if every branch through that level needs separate racks. Each level covers the same stock, so use one total at a time. For example, two child branches needing 13 slots each require four dedicated 12-slot racks, or three if they can share within the parent.
+- **Attribute capacity** includes SKUs with positive length, width, height and weight. Incomplete measurements appear in a separate warning and those SKUs stay unassigned. Expand a parent to see its children or click a branch to highlight matching racks. **Find space** selects unfinished racks compatible with the last user-defined branch.
+- **Physical storage** is a locked final level, including when there are no custom attributes. Each branch splits into **Standard** and **Oversize / Overweight**. The system checks rotated dimensions and weight against the standard slot and applicable machine limits. A SKU exceeding both limits counts once. Set **Oversize-capable storage** and appropriate local limits on eligible locations under **Assign attributes → Local limits and overrides**.
+- Parent rows count assigned positions, including only actual ASRS buffers. Physical rows estimate usable positions. They check contiguous spaces, local limits and the required starting shelf for overweight stock (level 2, or level 1 for a single-level rack). Standard demand can use spare capable slots without counting them twice. A shortage can appear even when a parent has enough total slots. Generation checks the final arrangement and total rack weight.
+- **Validate** links to missing inputs and highlights issues on the grid. Invalid geometry, missing workstations or racks and stale stock prevent generation. Shortages and missing profiles can produce a partial layout. Review actual placements and unassigned loads after generation.
+- In **Validate**, click a rack to inspect its address. Select a rack level and slot to see the rules at the zone, aisle, rack, rack level and slot. Blue values are set on that row. Plain values are inherited, and **Unset** means the attribute has no value yet. Expand **Storage limits and other attributes** to see the selected slot’s limits and their sources. The inspector is read-only.
+
+For the supplied medicine data, a chilled tablet branch can use `chilled=Yes` at a zone and `tablet=Yes`, `flammable=No` at a bay. A general ambient branch needs all three set to No. **Unset** permits further classification and cannot satisfy an explicit No. Every occupied slot must match every confirmed rule. Loads missing a required value stay unassigned. Step 4 shows the reason.
+
+Grid exports store ordered key groups in `attribute_hierarchy` and mirror level numbers in `attribute_catalog`. Importing another CSV keeps confirmed levels and leaves new rules unassigned for review.
+
+In a **SKU attributes CSV**, an empty or whitespace-only Boolean cell means **No**, even when replacing a previous Yes. Blank dimensions and weights stay missing. An omitted column supplies no value. On the **warehouse grid**, a location inherits its parent's rules. An attribute with no local or inherited value stays **Unset**.
 
 ## Initialize the database and integration access
 
@@ -82,7 +148,7 @@ Use **Overview → Create backup** to create a consistent SQLite snapshot. Inclu
 
 ## Set up ASRS simulation
 
-1. Import the ASRS grid, calculate stock requirements, generate the layout and publish the warehouse.
+1. Calculate stock requirements for ASRS, import the ASRS grid, generate the layout and publish the warehouse.
 2. Import the original order file if the selected history has no retained order lines.
 3. Open **ASRS simulation → New simulation → Connect**. The current server provides a temporary read key automatically. Select the published warehouse and order history.
 4. Choose dates/months, replenishment lead time and **Automatic demonstration**, then press **Prepare simulation**. Review the finite opening supply in **Open run data**, then press **Start** on the main screen. Runs use real time at 1×, including travel and station work. All selected orders queue at Start; their original dates remain available for auditing.

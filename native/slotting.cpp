@@ -4,19 +4,6 @@
 #include <unordered_set>
 
 namespace layout {
-static std::vector<bool> operational_routes(const Geometry &g) {
-  std::vector<bool> reachable(g.racks.size());
-  for (auto &[_, node] : g.stations) {
-    auto forward = distances(g, node, false, g.amr),
-         backward = distances(g, node, true, g.amr);
-    for (size_t rack = 0; rack < g.racks.size(); ++rack) {
-      auto n = g.racks[rack].node;
-      reachable[rack] = reachable[rack] || (std::isfinite(forward[n]) &&
-                                            std::isfinite(backward[n]));
-    }
-  }
-  return reachable;
-}
 struct State {
   std::set<std::string> classes, buckets;
   bool oversize = false;
@@ -37,6 +24,7 @@ struct Engine {
   int sameLimit = 12;
   bool ergonomics = true, balance = false;
   double rackMax = INF;
+  std::set<std::string> prefixes;
   int reservationNodes = 0;
   bool completePlan = true;
 
@@ -53,6 +41,9 @@ struct Engine {
     balance = flag(settings, "zone_workload_enabled");
     rackMax = g.amr ? cap(g.machine, PHYSICAL[3]) : INF;
     for (auto &r : g.racks) {
+      if (r.zone.empty())
+        throw std::runtime_error("Assign a zone to rack " + r.id +
+                                 " in Warehouse grid before generating a layout");
       auto attrs = effective(r.zone, g.local);
       for (auto &[k, v] : attrs.items())
         configured.insert(k);
@@ -139,6 +130,7 @@ struct Engine {
         l.id = sku + "#Q" + padded(i, width);
         l.source = row;
         l.requirements = req;
+        l.classification = classification(req);
         l.profile = p;
         l.quantity = quantity / count + (i <= quantity % count);
         l.weight = num(req, PHYSICAL[3]) * l.quantity;
@@ -196,6 +188,7 @@ struct Engine {
           c.dynamic =
               g.amr ? c.unit + "/L" + padded(l) + "/S" + padded(s) : c.unit;
           c.attrs = effective(c.address, g.local);
+          c.classification = classification(c.attrs, true);
           lookup[{ri, l, s}] = int(cells.size());
           cells.push_back(c);
           zoneCapacity[r.zone] += 1;
@@ -209,8 +202,44 @@ struct Engine {
     states.resize(g.racks.size());
   }
 
+  // Precompute exact level signatures once, outside the load x cell loop.
+  std::string classification(const json &attrs, bool location = false) {
+    std::string signature;
+    for (const auto &group : g.hierarchy) {
+      for (const auto &key : group)
+        signature += !attrs.contains(key) ? '?' : flag(attrs, key) ? '1' : '0';
+      if (location && signature.find('?') == std::string::npos)
+        prefixes.insert(signature);
+    }
+    return signature;
+  }
+
+  std::string branch(const Load &l, bool diagnose = false) const {
+    if (l.classification.find('?') != std::string::npos)
+      for (const auto &group : g.hierarchy)
+        for (const auto &key : group)
+          if (!l.requirements.contains(key))
+            return "Missing SKU attribute " + key + ". Enter Yes or No.";
+    std::string label;
+    size_t n = 0;
+    for (const auto &group : g.hierarchy) {
+      if (n)
+        label += " / ";
+      for (const auto &key : group) {
+        if (key != group.front())
+          label += ", ";
+        label += key + (flag(l.requirements, key) ? "=Yes" : "=No");
+        ++n;
+      }
+      if (diagnose && !prefixes.count(l.classification.substr(0, n)))
+        return "No location configured for " + label + ".";
+    }
+    return diagnose ? "" : label;
+  }
+
   void adjust_oversize_weight() {
-    if (!configured.count(PHYSICAL[3]))
+    // A confirmed hierarchy must respect the configured physical limits.
+    if (g.hierarchy_confirmed || !configured.count(PHYSICAL[3]))
       return;
     std::set<std::string> zones;
     for (auto &r : g.racks)
@@ -228,6 +257,11 @@ struct Engine {
     }
   }
   bool booleans_fit(const Load &l, const json &attrs) const {
+    if (g.hierarchy_confirmed) {
+      // The signature handles user attributes. Oversize is a system rule.
+      return !l.requirements.contains("oversize_capable") ||
+             flag(l.requirements, "oversize_capable") == flag(attrs, "oversize_capable");
+    }
     for (auto &[key, value] : l.requirements.items())
       if (value.is_boolean() && configured.count(key)) {
         bool enabled = true;
@@ -245,7 +279,8 @@ struct Engine {
     const auto &c = cells[cell];
     const auto &attrs = c.attrs;
     const auto &p = l.profile;
-    if (!p.dimensions_known)
+    if (!p.verified() || l.classification != c.classification ||
+        l.classification.find('?') != std::string::npos)
       return {};
     if (check_occupied && owner[cell] >= 0)
       return {};
@@ -257,12 +292,14 @@ struct Engine {
       return {};
     if (!booleans_fit(l, attrs))
       return {};
+    if (attrs.contains("__allocation_class") &&
+        p.reserve() != (text(attrs, "__allocation_class") == "Oversize / Overweight"))
+      return {};
     if (p.reserve() && !flag(attrs, "oversize_capable"))
       return {};
-    if (p.overweight() && !p.weight_disabled &&
-        c.level != std::min(2, g.levels))
+    if (p.overweight() && c.level != std::min(2, g.levels))
       return {};
-    if (configured.count(PHYSICAL[3]) &&
+    if ((g.hierarchy_confirmed || configured.count(PHYSICAL[3])) &&
         num(l.requirements, PHYSICAL[3]) > cap(attrs, PHYSICAL[3]) + 1e-9)
       return {};
     if (states[c.rack].weight + l.weight > rackMax + 1e-9 && check_occupied)
@@ -291,7 +328,10 @@ struct Engine {
         if (check_reservations && reserved_owner[ci] >= 0 &&
             reserved_owner[ci] != li)
           return {};
-        if (!booleans_fit(l, cells[ci].attrs))
+        if (cells[ci].classification != l.classification ||
+            !booleans_fit(l, cells[ci].attrs) ||
+            (g.hierarchy_confirmed && p.reserve() &&
+             !flag(cells[ci].attrs, "oversize_capable")))
           return {};
         for (int k = 0; k < 3; ++k)
           if (cap(cells[ci].attrs, PHYSICAL[k]) < cap(attrs, PHYSICAL[k]))
@@ -315,7 +355,7 @@ struct Engine {
     };
     std::vector<Record> records;
     for (int i = 0; i < int(loads.size()); ++i)
-      if (loads[i].profile.dimensions_known && loads[i].profile.reserve()) {
+      if (loads[i].profile.verified() && loads[i].profile.reserve()) {
         Record record{i, 0, {}};
         for (int ci = 0; ci < int(cells.size()); ++ci) {
           auto fp = candidate(i, ci, false, false);
@@ -519,8 +559,7 @@ struct Engine {
                                 num(l.requirements, PHYSICAL[3])) /
                std::max(num(c.attrs, PHYSICAL[3]), 1.);
     }
-    return {double(p.overweight() && !p.weight_disabled &&
-                   c.level != std::min(2, g.levels)),
+    return {double(p.overweight() && c.level != std::min(2, g.levels)),
             double(physicalMix),
             double(oversizePenalty),
             double(state.classes.empty() ? 1 : 0),
@@ -578,6 +617,20 @@ struct Engine {
         l.reason = "Enter the SKU's length, width and height to assign a slot.";
         continue;
       }
+      if (!l.profile.weight_known) {
+        l.failure_status = "UNASSIGNED_UNVERIFIED_WEIGHT";
+        l.reason = "Enter a positive SKU weight to assign a slot.";
+        continue;
+      }
+      if (!g.hierarchy.empty()) {
+        l.reason = branch(l, true);
+        if (!l.reason.empty()) {
+          l.failure_status = l.classification.find('?') != std::string::npos
+                                 ? "UNASSIGNED_MISSING_ATTRIBUTE"
+                                 : "UNASSIGNED_NO_MATCHING_BRANCH";
+          continue;
+        }
+      }
       std::vector<std::vector<int>> candidates;
       bool sameRack = false;
       for (int ci = 0; ci < int(cells.size()); ++ci) {
@@ -610,6 +663,11 @@ struct Engine {
       }
       if (candidates.empty()) {
         l.cells.clear();
+        if (!g.hierarchy.empty()) {
+          l.reason = "Insufficient compatible capacity for " + branch(l) +
+                     ". Check free slots, footprint and weight limits.";
+          continue;
+        }
         bool free = false, temperature = false, oversize = false;
         for (int ci = 0; ci < int(cells.size()); ++ci)
           if (owner[ci] < 0) {
@@ -657,7 +715,6 @@ struct Engine {
 
   json assignments(const std::string &strategy) const {
     json result = json::array();
-    auto reachable = operational_routes(g);
     std::vector<double> finalWeights(g.racks.size());
     for (auto &l : loads)
       if (!l.cells.empty())
@@ -765,7 +822,7 @@ struct Engine {
               flag(c.attrs, "oversize_capable") ? "OVERSIZE" : "STANDARD"},
              {"planned_zone_id", r.zone},
              {"routing_status",
-              reachable[c.rack] ? "REACHABLE" : "UNREACHABLE"},
+              std::isfinite(r.service_round_trip) ? "REACHABLE" : "UNREACHABLE"},
              {"average_workstation_distance_m",
               std::isfinite(r.distance) ? json(r.distance) : json(nullptr)},
              {"workstations_evaluated", stationText},
@@ -926,7 +983,9 @@ static json pack_affinity(Engine &e, const AffinityData &data) {
                               e.g.racks[a].y - e.g.racks[b].y);
   for (int li : order) {
     auto &load = e.loads[li];
-    if (!load.profile.dimensions_known)
+    if (!load.profile.verified() ||
+        load.failure_status == "UNASSIGNED_MISSING_ATTRIBUTE" ||
+        load.failure_status == "UNASSIGNED_NO_MATCHING_BRANCH")
       continue;
     int sku = data.indices.at(load.sku);
     struct Candidate {
@@ -992,7 +1051,10 @@ static json pack_affinity(Engine &e, const AffinityData &data) {
         throw std::runtime_error(
             "Affinity feasibility seed lost a reserved load: " + load.id);
       load.cells.clear();
-      load.reason = "No compatible capacity remains after affinity packing";
+      load.reason =
+          e.g.hierarchy.empty()
+              ? "No compatible capacity remains after affinity packing"
+              : "Insufficient compatible capacity for " + e.branch(load) + ".";
       continue;
     }
     int selected = baseline;
@@ -1276,7 +1338,6 @@ struct Replay {
 
 static json validation(Engine &e, const json &rows) {
   json errors = json::array(), warnings = json::array();
-  auto reachable = operational_routes(e.g);
   std::set<std::string> ids, occupied;
   std::map<std::string, double> quantity, weights;
   std::map<std::pair<std::string, std::string>, int> counts;
@@ -1312,7 +1373,7 @@ static json validation(Engine &e, const json &rows) {
     for (int i = 0; i < int(e.g.racks.size()); ++i)
       if (e.g.racks[i].id == rack)
         rackIndex = i;
-    if (rackIndex >= 0 && !reachable[rackIndex])
+    if (rackIndex >= 0 && !std::isfinite(e.g.racks[rackIndex].service_round_trip))
       ++unreachable;
     std::vector<int> fp;
     for (auto &unit : units) {

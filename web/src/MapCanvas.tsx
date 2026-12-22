@@ -2,7 +2,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Crosshair, ZoomIn, ZoomOut, Layers3 } from "lucide-react";
 import type { Row } from "../../shared/model";
 import { movementColor } from "../../shared/operations";
-import { lanePair, laneDirections, nextGridPoint } from "../../shared/editor";
+import {
+  gridDragSelection,
+  lanePair,
+  laneDirections,
+  nextGridPoint,
+} from "../../shared/editor";
+import type { GridOverlay } from "../../shared/gridPlanning";
 const noHighlights: string[] = [];
 
 const zoneColors = [
@@ -30,6 +36,16 @@ type Props = {
   tool?: string;
   movementView?: boolean;
   highlighted?: string[];
+  onPick?: (nodes: Row[], toggle: boolean) => void;
+  planning?: {
+    mode: string;
+    setMode: (value: string) => void;
+    levels: number;
+    aisles?: boolean;
+    verticalRacks?: Set<string>;
+    overlay?: GridOverlay;
+    matching: Set<string>;
+  };
 };
 export function MapCanvas({
   geometry,
@@ -41,36 +57,38 @@ export function MapCanvas({
   tool = "select",
   movementView = false,
   highlighted = noHighlights,
+  onPick,
+  planning,
 }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null),
     container = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 800, height: 450 }),
     [view, setView] = useState({ zoom: 1, x: 0, y: 0 }),
     [chosenColor, setColorBy] = useState("zones");
-  const colorBy = movementView
-    ? "movement"
-    : chosenColor === "movement" && !result?.movement
-      ? "zones"
-      : chosenColor;
+  const colorBy =
+    planning?.mode ??
+    (movementView
+      ? "movement"
+      : chosenColor === "movement" && !result?.movement
+        ? "zones"
+        : chosenColor);
   const rackVisits: Record<string, number> =
     result?.movement?.rack_visit_counts ?? {};
   const maximumVisits = Math.max(0, ...Object.values(rackVisits));
   const drag = useRef<{
     x: number;
     y: number;
-    start: Row | null;
+    pointerId: number;
     pan: boolean;
     view: { zoom: number; x: number; y: number };
   } | null>(null);
   const [hover, setHover] = useState<Row | null>(null),
-    [selection, setSelection] = useState<{
-      x: number;
-      y: number;
-      w: number;
-      h: number;
-    } | null>(null);
+    [selection, setSelection] = useState<ReturnType<
+      typeof gridDragSelection
+    > | null>(null);
   const nodes: Row[] = geometry?.nodes ?? [],
     racks: Row[] = geometry?.racks ?? [];
+  const unzoned = racks.filter((r) => r.zone === null).length;
   useEffect(() => {
     setHover((current) =>
       current ? (nodes.find((n) => n.id === current.id) ?? null) : null,
@@ -90,6 +108,10 @@ export function MapCanvas({
       maxY: Math.max(project.grid.length_m, ...ys),
     };
   }, [nodes, project.grid.width_m, project.grid.length_m]);
+  const spacing = Math.min(
+    Number(project.grid.spacing_m ?? 1),
+    Number(project.grid.spacing_y_m ?? project.grid.spacing_m ?? 1),
+  );
   const padding = 38,
     scale =
       Math.min(
@@ -104,6 +126,24 @@ export function MapCanvas({
     x: originX + n.x * scale,
     y: originY - n.y * scale,
   });
+  const side = Math.max(4, Math.min(20, spacing * scale * 0.65));
+  const racksOnly = !!onPick || tool === "zone";
+  const canDrag = racksOnly || tool === "rack" || tool === "erase";
+  type Point = { x: number; y: number };
+  const dragBox = (from: Point, to: Point) => {
+    if (
+      !canDrag ||
+      Math.hypot(to.x - from.x, to.y - from.y) <
+        Math.min(4, (spacing * scale) / 2)
+    )
+      return null;
+    // Give rack edges a little tolerance, without reaching the next row.
+    const radius = Math.min(
+      side / 2 + (racksOnly ? 1.5 : 0),
+      spacing * scale * 0.46,
+    );
+    return gridDragSelection(nodes, screen, from, to, size, radius, racksOnly);
+  };
   const nearest = (x: number, y: number) => {
     let best: Row | null = null,
       d = Infinity;
@@ -120,6 +160,11 @@ export function MapCanvas({
   const location = (event: { clientX: number; clientY: number }) => {
     const rect = canvas.current!.getBoundingClientRect();
     return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+  };
+  const cancelDrag = (event: { pointerId: number }) => {
+    if (drag.current?.pointerId !== event.pointerId) return;
+    drag.current = null;
+    setSelection(null);
   };
   useEffect(() => {
     const observer = new ResizeObserver((entries) => {
@@ -162,7 +207,9 @@ export function MapCanvas({
     ctx.clearRect(0, 0, size.width, size.height);
     ctx.fillStyle = "#fafbfd";
     ctx.fillRect(0, 0, size.width, size.height);
-    const zoneIds = [...new Set(racks.map((r) => r.zone))].sort(),
+    const zoneIds = [
+        ...new Set(racks.map((r) => r.zone).filter(Boolean)),
+      ].sort(),
       rackById = new Map(racks.map((r) => [r.id, r]));
     const occupied = new Map<string, Row[]>();
     for (const row of result?.assignments ?? [])
@@ -211,15 +258,17 @@ export function MapCanvas({
       project.grid.length_m * scale,
     );
     ctx.setLineDash([]);
-    const spacing = Number(project.grid.spacing_m ?? 1),
-      side = Math.max(4, Math.min(20, spacing * scale * 0.65));
+    const highlightedIds = new Set(highlighted);
+    const preview = new Set(selection?.targets.map((n) => n.id));
     for (const n of nodes) {
       const p = screen(n);
       if (p.x < 0 || p.x > size.width || p.y < 0 || p.y > size.height) continue;
       if (n.role === "rack") {
         const r = rackById.get(n.id),
           rows = occupied.get(n.id) ?? [];
-        let fill = zoneColors[zoneIds.indexOf(r?.zone) % zoneColors.length];
+        let fill = r?.zone
+          ? zoneColors[zoneIds.indexOf(r.zone) % zoneColors.length]
+          : "#fff";
         if (colorBy === "abc" && result) {
           const cl = rows.find((r) => r.velocity_class === "A")
             ? "A"
@@ -232,8 +281,8 @@ export function MapCanvas({
           fill = rows.length ? "#89b9a5" : "#e5e9ee";
         if (colorBy === "movement")
           fill = movementColor(Number(rackVisits[n.id] ?? 0), maximumVisits);
-        ctx.fillStyle = fill;
-        ctx.strokeStyle = "#9aaec4";
+        ctx.fillStyle = planning?.overlay?.fills.get(n.id) ?? fill;
+        ctx.strokeStyle = r?.zone === null ? "#697b91" : "#9aaec4";
         ctx.lineWidth = 0.8;
         ctx.beginPath();
         ctx.roundRect(p.x - side / 2, p.y - side / 2, side, side, 2);
@@ -241,9 +290,23 @@ export function MapCanvas({
         ctx.stroke();
         ctx.strokeStyle = "rgba(70,90,110,.25)";
         ctx.beginPath();
-        ctx.moveTo(p.x - side / 2 + 2, p.y);
-        ctx.lineTo(p.x + side / 2 - 2, p.y);
-        ctx.stroke();
+        if (planning?.overlay?.mixed.has(n.id)) {
+          ctx.strokeStyle = "#243e64";
+          ctx.moveTo(p.x - side / 2, p.y + side / 2);
+          ctx.lineTo(p.x + side / 2, p.y - side / 2);
+          ctx.stroke();
+          ctx.beginPath();
+        }
+        if (r?.zone) {
+          if (planning?.verticalRacks?.has(n.id)) {
+            ctx.moveTo(p.x, p.y - side / 2 + 2);
+            ctx.lineTo(p.x, p.y + side / 2 - 2);
+          } else {
+            ctx.moveTo(p.x - side / 2 + 2, p.y);
+            ctx.lineTo(p.x + side / 2 - 2, p.y);
+          }
+          ctx.stroke();
+        }
       } else if (n.role === "workstation") {
         ctx.fillStyle = "#26735b";
         ctx.beginPath();
@@ -263,7 +326,24 @@ export function MapCanvas({
         ctx.arc(p.x, p.y, 1.5, 0, Math.PI * 2);
         ctx.fill();
       }
-      if (n.id === selected || highlighted.includes(n.id)) {
+      if (preview.has(n.id)) {
+        ctx.fillStyle = "#2064cd44";
+        ctx.strokeStyle = "#1455b8";
+        ctx.lineWidth = 1.75;
+        ctx.fillRect(p.x - side / 2, p.y - side / 2, side, side);
+        ctx.strokeRect(p.x - side / 2, p.y - side / 2, side, side);
+      }
+      if (planning?.matching.has(n.id)) {
+        ctx.strokeStyle = "#153d89";
+        ctx.lineWidth = 2;
+        ctx.strokeRect(
+          p.x - side / 2 - 1,
+          p.y - side / 2 - 1,
+          side + 2,
+          side + 2,
+        );
+      }
+      if ((!onPick && n.id === selected) || highlightedIds.has(n.id)) {
         ctx.strokeStyle = "#d36a23";
         ctx.lineWidth = 2.2;
         ctx.beginPath();
@@ -303,12 +383,22 @@ export function MapCanvas({
     colorBy,
     tool,
     highlighted,
+    selection,
+    planning,
+    onPick,
   ]);
-  const apply = (chosen: Row[]) => {
+  const apply = (chosen: Row[], toggle = false) => {
+    if (onPick) {
+      if (chosen.length) onSelect(chosen[0].id);
+      onPick(chosen, toggle);
+      return;
+    }
     if (!chosen.length) return;
     onSelect(chosen[0].id);
     if (tool !== "select" && tool !== "pan") onPaint?.(chosen, tool);
   };
+  const hoverRack =
+    planning && hover ? racks.find((r) => r.id === hover.id) : null;
   return (
     <div className="map-shell">
       <div className="map-heading">
@@ -326,9 +416,31 @@ export function MapCanvas({
               <span className="sr-only">Color map by</span>
               <select
                 value={colorBy}
-                onChange={(e) => setColorBy(e.target.value)}
+                onChange={(e) =>
+                  (planning?.setMode ?? setColorBy)(e.target.value)
+                }
               >
                 <option value="zones">Storage zones</option>
+                {planning?.aisles ? (
+                  <option value="aisles">Rack aisles</option>
+                ) : (
+                  planning && (
+                    <>
+                      {Array.from({ length: planning.levels }, (_, i) => (
+                        <option key={i} value={"level-" + i}>
+                          Attribute level {i + 1}
+                        </option>
+                      ))}
+                      {!!planning.levels && (
+                        <option value="branches">Attribute combination</option>
+                      )}
+                      {!!planning.levels && (
+                        <option value="unassigned">Unassigned locations</option>
+                      )}
+                      <option value="issues">Validation issues</option>
+                    </>
+                  )
+                )}
                 {result && (
                   <>
                     <option value="abc">ABC classes</option>
@@ -389,11 +501,12 @@ export function MapCanvas({
           aria-label={`Warehouse plan with ${racks.length} racks. Use arrow keys to select points and Enter to apply the active tool. A coordinate editor is also available.`}
           onContextMenu={(e) => e.preventDefault()}
           onPointerDown={(event) => {
+            if (drag.current) return;
             const p = location(event);
             canvas.current!.setPointerCapture(event.pointerId);
             drag.current = {
               ...p,
-              start: nearest(p.x, p.y),
+              pointerId: event.pointerId,
               pan: event.button === 2 || event.button === 1 || tool === "pan",
               view,
             };
@@ -402,19 +515,14 @@ export function MapCanvas({
             const p = location(event),
               d = drag.current;
             if (d) {
+              if (d.pointerId !== event.pointerId) return;
               if (d.pan)
                 setView({
                   ...d.view,
                   x: d.view.x + p.x - d.x,
                   y: d.view.y + p.y - d.y,
                 });
-              else if (tool === "rack" || tool === "zone" || tool === "erase")
-                setSelection({
-                  x: Math.min(d.x, p.x),
-                  y: Math.min(d.y, p.y),
-                  w: Math.abs(p.x - d.x),
-                  h: Math.abs(p.y - d.y),
-                });
+              else if (canDrag) setSelection(dragBox(d, p));
             } else {
               const next = nearest(p.x, p.y);
               setHover((current) =>
@@ -425,31 +533,22 @@ export function MapCanvas({
           onPointerUp={(event) => {
             const p = location(event),
               d = drag.current;
-            drag.current = null;
-            setSelection(null);
-            if (!d || d.pan) return;
+            if (!d || d.pointerId !== event.pointerId) return;
+            cancelDrag(event);
+            if (d.pan) return;
+            const box = dragBox(d, p);
+            const toggle = event.ctrlKey || event.metaKey;
+            if (box) {
+              if (box.targets.length || onPick) apply(box.targets, toggle);
+              return;
+            }
             const end = nearest(p.x, p.y);
-            if (
-              (tool === "rack" || tool === "zone" || tool === "erase") &&
-              d.start &&
-              end
-            ) {
-              const from = d.start;
-              apply(
-                nodes.filter(
-                  (n) =>
-                    n.column >= Math.min(from.column, end.column) &&
-                    n.column <= Math.max(from.column, end.column) &&
-                    n.row >= Math.min(from.row, end.row) &&
-                    n.row <= Math.max(from.row, end.row),
-                ),
-              );
-            } else if (end) apply([end]);
+            if (end && (!racksOnly || end.role === "rack"))
+              apply([end], toggle);
+            else if (onPick) apply([], toggle);
           }}
-          onPointerCancel={() => {
-            drag.current = null;
-            setSelection(null);
-          }}
+          onPointerCancel={cancelDrag}
+          onLostPointerCapture={cancelDrag}
           onPointerLeave={() => {
             if (!drag.current) setHover(null);
           }}
@@ -470,7 +569,7 @@ export function MapCanvas({
             }
             if (event.key === "Enter" || event.key === " ") {
               event.preventDefault();
-              apply([current]);
+              apply([current], event.ctrlKey || event.metaKey);
             }
           }}
         />
@@ -488,10 +587,21 @@ export function MapCanvas({
         {!nodes.length && (
           <div className="map-empty">Checking warehouse geometry…</div>
         )}
-        <div className="map-coordinate">
-          {hover
-            ? `${hover.id}  ·  ${hover.x.toFixed(1)}, ${hover.y.toFixed(1)} m${colorBy === "movement" ? ` · ${rackVisits[hover.id] ?? 0} estimated visits` : ""}`
-            : "Scroll to zoom · right-drag to pan"}
+        <div
+          className={selection ? "map-coordinate drag-count" : "map-coordinate"}
+        >
+          {selection
+            ? `${selection.targets.length} ${racksOnly ? "rack" : "point"}${selection.targets.length === 1 ? "" : "s"} in selection`
+            : hoverRack?.zone === null
+              ? `${hoverRack.id} · No zone`
+              : hoverRack
+                ? [hoverRack.zone, hoverRack.aisle, hoverRack.bay].join("/") +
+                  (planning?.overlay
+                    ? " · " + planning.overlay.captions.get(hoverRack.id)
+                    : "")
+                : hover
+                  ? `${hover.id}  ·  ${hover.x.toFixed(1)}, ${hover.y.toFixed(1)} m${colorBy === "movement" ? ` · ${rackVisits[hover.id] ?? 0} estimated visits` : ""}`
+                  : "Scroll to zoom · right-drag to pan"}
         </div>
         <div className="map-north">
           Y ↑<br />
@@ -499,10 +609,45 @@ export function MapCanvas({
         </div>
       </div>
       <div className="map-legend">
-        <span>
-          <i className="legend-square" />
-          Rack location
-        </span>
+        {planning?.overlay ? (
+          [...planning.overlay.legend].map(([label, color]) => (
+            <span key={label}>
+              <i className="legend-square" style={{ background: color }} />
+              {label}
+            </span>
+          ))
+        ) : (
+          <span>
+            <i className="legend-square" /> Rack location
+          </span>
+        )}
+        {!!unzoned && !planning?.overlay && (
+          <span>
+            <i
+              className="legend-square"
+              style={{ background: "#fff", border: "1px solid #697b91" }}
+            />
+            No zone ({unzoned})
+          </span>
+        )}
+        {!!highlighted.length && (
+          <span>
+            <i
+              className="legend-square"
+              style={{ border: "2px solid #d36a23" }}
+            />
+            {planning?.aisles ? "Destination" : "Selection"}
+          </span>
+        )}
+        {!!planning?.matching.size && (
+          <span>
+            <i
+              className="legend-square"
+              style={{ border: "2px solid #153d89" }}
+            />
+            {planning?.aisles ? "Selected racks" : "Highlighted"}
+          </span>
+        )}
         <span>
           <i className="legend-dot" />
           Workstation

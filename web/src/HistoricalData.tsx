@@ -45,6 +45,7 @@ type Props = {
 export default function HistoricalData(p: Props) {
   const w = p.workspace,
     orders = w.orders;
+  const profiles = Object.keys(w.attributes).length;
   const missing = useMemo(
     () => incompleteSkus(w.velocity, w.attributes),
     [w.velocity, w.attributes],
@@ -263,13 +264,13 @@ export default function HistoricalData(p: Props) {
               <Panel title="Preparation sequence">
                 <ol className="preparation-sequence">
                   <li>Import historical orders and choose the period.</li>
-                  <li>Analyze SKU velocity and review affinity groups.</li>
+                  <li>Import SKU attributes once and analyze demand.</li>
                   <li>
                     Complete missing physical details, or explicitly proceed
                     with the gaps.
                   </li>
                   <li>
-                    Prepare warehouse geometry, stock coverage and slotting.
+                    Calculate stock, design the grid and generate the layout.
                   </li>
                 </ol>
                 <p className="muted">
@@ -282,16 +283,24 @@ export default function HistoricalData(p: Props) {
           </div>
           <Panel
             title="SKU data completeness"
-            subtitle="Physical checks need positive length, width, height (m) and weight (kg). A zero weight remains unverified."
+            subtitle="Blank Yes/No cells in the SKU CSV count as No. Physical checks need positive length, width, height (m) and weight (kg). A zero weight remains unverified."
             action={
               <UploadButton
                 small
-                label="Import SKU attributes"
+                label={profiles ? "Replace CSV" : "Import SKU attributes"}
                 accept=".csv"
                 onFile={(f) => p.onImport(f, "attributes")}
               />
             }
           >
+            <div className="profile-status">
+              <div>
+                <strong>{profiles ? `${count(profiles)} SKU profiles loaded` : "Import SKU attributes once"}</strong>
+                <p>{profiles ? (w.project.sku_attribute_source?.split(/[\\/]/).pop() || "Workspace SKU profiles") + " · Shared with stock and warehouse grid" :
+                  "The same CSV supplies dimensions and zoning rules for both planning steps."}</p>
+              </div>
+              <a href="/api/examples/sku-attributes.csv" download>Sample CSV</a>
+            </div>
             {!w.velocity.length ? (
               <Empty
                 title="Analyze demand first"
@@ -319,9 +328,9 @@ export default function HistoricalData(p: Props) {
                       <TriangleAlert size={18} />
                       <p>
                         {count(missing.length)} SKUs have incomplete physical
-                        data. SKUs missing length, width or height will stay
-                        unassigned. Enter their dimensions below to include them
-                        in the layout.
+                        data. Enter positive dimensions and weight below to
+                        include them in attribute capacity and slotting.
+                        Otherwise they will stay unassigned.
                       </p>
                     </div>
                     <Table
@@ -366,7 +375,7 @@ export default function HistoricalData(p: Props) {
                   >
                     {missing.length
                       ? "Proceed without changes"
-                      : "Continue to warehouse setup"}{" "}
+                      : "Continue to stock requirements"}{" "}
                     <ArrowRight size={15} />
                   </button>
                 </div>

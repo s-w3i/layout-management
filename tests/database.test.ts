@@ -126,6 +126,22 @@ test("master CSV imports preserve unspecified fields and roll back invalid batch
   assert.equal(exactQuantity(9007199254740991), "9007199254.740991");
   assert.equal(exactQuantity(-1), "-0.000001");
 });
+test("master SKU CSV sets blank flags to false and preserves omitted flags", (t) => {
+  const { db } = fixture(t);
+  db.importMasterRows("skus", [{ sku: "001", chilled: "1", tablet: "true" }]);
+  db.importMasterRows("skus", [{ sku: "001", chilled: "", flammable: "  " }]);
+  assert.deepEqual(db.listSkus("001")[0].attributes, {
+    ...physical,
+    chilled: false,
+    tablet: true,
+    flammable: false,
+  });
+  assert.throws(
+    () => db.importMasterRows("skus", [{ sku: "001", active: "" }]),
+    /Active must be/,
+  );
+});
+
 test("SKU reservations allocate by earliest expiry and roll back shortages", (t) => {
   const { db, id, post } = fixture(t);
   for (const [lot, expiry, quantity] of [
@@ -891,4 +907,49 @@ test("storage checks inherit zone restrictions and sparse ASRS buffers define va
         assert.equal(location.details.buffer_id, unit.buffer_id);
       }
   }
+});
+
+test("inventory enforces custom confirmed levels and explicit negative values", (t) => {
+  const { db, id, p, post } = fixture(t);
+  p.attribute_catalog.push({ key: "custom", value_type: "boolean" });
+  p.attribute_hierarchy = [["chilled"], ["custom"]];
+  p.location_attributes["Z1/A01"] = { custom: false };
+  db.syncWarehouse(
+    id,
+    p,
+    native({ command: "geometry", project: p }),
+    "Confirmed",
+  );
+  const location = db
+    .listLocations(id)
+    .find(
+      (l) => l.kind === "storage" && l.details.address.startsWith("Z1/A01/"),
+    )!;
+  const receive = () =>
+    post({
+      kind: "receipt",
+      sku: "001",
+      location_id: location.id,
+      quantity: "1",
+    });
+  assert.throws(receive, /missing chilled/);
+  const update = (custom: boolean) =>
+    db.saveSku({
+      ...db.listSkus()[0],
+      attributes: { ...physical, chilled: false, custom },
+    });
+  update(true);
+  assert.throws(receive, /requires custom=true/);
+  update(false);
+  receive();
+  assert.equal(db.listInventory(id).length, 1);
+  p.location_attributes["Z1/A01"].chilled = true;
+  assert.throws(
+    () => db.syncWarehouse(id, p, {}, "Conflict"),
+    /inherited chilled/,
+  );
+  assert.throws(
+    () => db.saveWorkspace(id, { project: p, _save_revision: 2 }),
+    /inherited chilled/,
+  );
 });

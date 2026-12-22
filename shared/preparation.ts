@@ -27,6 +27,11 @@ export function skuRequirements(
   }
   return effective;
 }
+export function missingMeasurements(values: Row) {
+  return physicalKeys.filter(
+    (key) => !Number.isFinite(Number(values[key])) || Number(values[key]) <= 0,
+  );
+}
 export function incompleteSkus(
   velocity: Row[],
   attributes: Record<string, Row>,
@@ -34,13 +39,7 @@ export function incompleteSkus(
   return velocity
     .map((row) => {
       const values = skuRequirements(row, attributes);
-      const missing = physicalKeys.filter(
-        (key) =>
-          values[key] == null ||
-          values[key] === "" ||
-          !Number.isFinite(Number(values[key])) ||
-          Number(values[key]) <= 0,
-      );
+      const missing = missingMeasurements(values);
       return {
         ...row,
         values,
@@ -96,10 +95,29 @@ export function preparationKey(
 export function applySkuAttributes(
   rows: Row[],
   attributes: Record<string, Row>,
+  previous?: Record<string, Row>,
 ): Row[] {
-  return rows.map((row) =>
-    attributes[row.sku]
-      ? correctSkuRows([row], row.sku, attributes[row.sku])[0]
-      : row,
-  );
+  return rows.map((row) => {
+    let source = row;
+    // A replacement CSV can remove a Boolean value previously merged into
+    // velocity. Leaving that copy in place would bypass missing-rule checks.
+    const removed = Object.keys(previous?.[row.sku] ?? {}).filter(
+      (key) =>
+        typeof previous?.[row.sku]?.[key] === "boolean" &&
+        !Object.hasOwn(attributes[row.sku] ?? {}, key),
+    );
+    if (removed.length) {
+      source = { ...row, sku_requirements: { ...row.sku_requirements } };
+      for (const key of removed) delete source.sku_requirements[key];
+      for (const key of Object.keys(source))
+        if (
+          key.startsWith("req_") &&
+          removed.includes(aliases[key.slice(4)] ?? key.slice(4))
+        )
+          delete source[key];
+    }
+    return attributes[row.sku]
+      ? correctSkuRows([source], row.sku, attributes[row.sku])[0]
+      : source;
+  });
 }

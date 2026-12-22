@@ -495,7 +495,7 @@ export default function DataManagement({
             <>
               <Panel
                 title="SKU master"
-                subtitle="Manage base units, exact UOM conversions and physical storage requirements. Existing master records are preserved when importing planning SKUs."
+                subtitle="Importing planning SKUs preserves existing records. In a SKU CSV, blank Chilled, Tablet and Flammable cells count as No. Omit a column to keep its current values."
                 action={
                   <div className="management-actions">
                     <button

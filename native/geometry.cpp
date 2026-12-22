@@ -11,6 +11,65 @@ static Lane normalized(Point a, Point b) {
   return a < b ? Lane{a, b} : Lane{b, a};
 }
 
+// Legacy catalogs can include suggested levels. Only an explicitly applied
+// hierarchy makes them binding, including after a grid JSON round trip.
+static void read_hierarchy(Geometry &g) {
+  if (!g.project.contains("attribute_hierarchy"))
+    return;
+  g.hierarchy_confirmed = true;
+  const auto &groups = g.project.at("attribute_hierarchy");
+  if (!groups.is_array())
+    throw std::runtime_error("Invalid attribute hierarchy");
+  std::set<std::string> active;
+  for (auto &d : g.catalog) {
+    auto key = text(d, "key");
+    if (text(d, "value_type") == "boolean" && flag(d, "enabled", true) &&
+        key != "oversize" && key != "oversize_capable" &&
+        std::find(PHYSICAL.begin(), PHYSICAL.end(), key) == PHYSICAL.end()) {
+      if (key.empty() || !active.insert(key).second)
+        throw std::runtime_error("Duplicate or blank zoning attribute: " + key);
+    }
+  }
+  std::set<std::string> locked{"oversize_capable"};
+  for (const auto &group : groups) {
+    if (!group.is_array() || group.empty())
+      throw std::runtime_error("Hierarchy levels must be nonempty arrays");
+    g.hierarchy.emplace_back();
+    for (const auto &key : group) {
+      if (!key.is_string() || !active.erase(str(key)))
+        throw std::runtime_error(
+            "Unknown, disabled or duplicate zoning attribute: " + str(key));
+      g.hierarchy.back().push_back(str(key));
+      locked.insert(str(key));
+    }
+  }
+  if (!active.empty())
+    throw std::runtime_error("Missing hierarchy level for " + *active.begin());
+  for (const auto &[path, local] : g.local.items()) {
+    const auto slash = path.rfind('/');
+    auto parent = slash == std::string::npos
+                      ? json::object()
+                      : effective(path.substr(0, slash), g.local);
+    for (const auto &[key, value] : local.items()) {
+      if (!locked.count(key))
+        continue;
+      if (!value.is_boolean())
+        throw std::runtime_error(path + " needs a Boolean for " + key);
+      if (parent.contains(key) && parent[key] != value)
+        throw std::runtime_error(path + " conflicts with inherited " + key);
+    }
+    std::string gap;
+    for (const auto &group : g.hierarchy) {
+      for (const auto &key : group)
+        if (!gap.empty() && local.contains(key))
+          throw std::runtime_error(path + " needs " + gap + " before " + key);
+      for (const auto &key : group)
+        if (gap.empty() && !parent.contains(key) && !local.contains(key))
+          gap = key;
+    }
+  }
+}
+
 Geometry geometry(json project) {
   Geometry g;
   g.project = project;
@@ -43,6 +102,7 @@ Geometry geometry(json project) {
       }
   }
   g.catalog = array(project, "attribute_catalog");
+  read_hierarchy(g);
   g.standard = defaults();
   g.standard.update(object(project, "warehouse_storage_defaults"));
   for (auto &key : PHYSICAL)
@@ -199,9 +259,6 @@ Geometry geometry(json project) {
                     {"models", json::array()},
                     {"walls", json::array()},
                     {"floors", json::array()}}}}}};
-  std::map<std::string, std::vector<double>> station_distances;
-  for (auto &[id, node] : g.stations)
-    station_distances[id] = distances(g, node, true);
   auto zones = object(project, "zone_assignments");
   std::map<std::string, std::string> roots;
   std::set<std::string> bufferIds;
@@ -238,11 +295,13 @@ Geometry geometry(json project) {
       r.node = i;
       r.id = n.id;
       r.endpoint = n.endpoint;
-      r.zone = text(zones, n.id, "Z01");
+      // Older grids omit the zone for Z01. An explicit null is an erased zone.
+      const bool unassigned = zones.contains(n.id) && zones.at(n.id).is_null();
+      r.zone = unassigned ? "" : text(zones, n.id, "Z01");
       r.x = n.x;
       r.y = n.y;
       r.bay = "B-" + n.id;
-      if (r.zone.empty() || r.zone.find('/') != std::string::npos)
+      if ((!unassigned && r.zone.empty()) || r.zone.find('/') != std::string::npos)
         throw std::runtime_error(
             "Zone IDs must be nonempty and cannot contain '/'");
       if (g.buffer_model) {
@@ -251,21 +310,50 @@ Geometry geometry(json project) {
                                    " has no generated storage buffer");
         r.bay = roots[n.id];
       }
-      double total = 0;
-      for (auto &[id, d] : station_distances) {
-        if (std::isfinite(d[i])) {
-          r.stations.push_back(id);
-          total += d[i];
-        }
-      }
-      if (!g.stations.empty() && r.stations.size() == g.stations.size())
-        r.distance = total / g.stations.size();
       g.racks.push_back(r);
     }
+  // Keep the existing all-station one-way score for SKU slotting. For
+  // allocation and operational reachability both legs must use one station.
+  std::vector<double> totals(g.racks.size());
+  for (const auto &[id, node] : g.stations) {
+    const auto outbound = distances(g, node, true);
+    const auto to_rack = distances(g, node, false, g.amr);
+    // Loaded AMRs can stop at the target rack but cannot cross another rack.
+    const auto loaded = g.amr ? distances(g, node, true, true)
+                              : std::vector<double>{};
+    const auto &from_rack = g.amr ? loaded : outbound;
+    for (size_t i = 0; i < g.racks.size(); ++i) {
+      auto &r = g.racks[i];
+      if (std::isfinite(outbound[r.node])) {
+        r.stations.push_back(id);
+        totals[i] += outbound[r.node];
+      }
+      double trip = to_rack[r.node] + from_rack[r.node];
+      if (trip < r.service_round_trip) {
+        r.service_round_trip = trip;
+        r.service_station = id;
+      }
+    }
+  }
+  for (size_t i = 0; i < g.racks.size(); ++i)
+    if (!g.stations.empty() && g.racks[i].stations.size() == g.stations.size())
+      g.racks[i].distance = totals[i] / g.stations.size();
   std::map<std::string, std::set<double>> columns;
   for (auto &r : g.racks)
-    columns[r.zone].insert(rounded(r.x, 9));
+    if (!r.zone.empty()) columns[r.zone].insert(rounded(r.x, 9));
+  // Legacy maps number columns from left to right. Edited maps pin the
+  // aisle per waypoint so inserting a column cannot transfer inherited rules.
+  const auto aisles = object(project, "aisle_assignments");
   for (auto &r : g.racks) {
+    if (r.zone.empty()) continue;
+    if (aisles.contains(r.id)) {
+      auto id = text(aisles, r.id);
+      if (!aisles.at(r.id).is_string() || id.size() < 2 || id.size() > 16 ||
+          id.front() != 'A' || id.find_first_not_of("0123456789", 1) != std::string::npos)
+        throw std::runtime_error("Invalid aisle ID for " + r.id);
+      r.aisle = id;
+      continue;
+    }
     auto &xs = columns[r.zone];
     r.aisle =
         "A" +
@@ -310,15 +398,21 @@ json geometry_result(const Geometry &g) {
   for (auto &r : g.racks) {
     racks.push_back({{"id", r.id},
                      {"endpoint", r.endpoint},
-                     {"zone", r.zone},
-                     {"aisle", r.aisle},
+                     {"zone", r.zone.empty() ? json(nullptr) : json(r.zone)},
+                     {"aisle", r.zone.empty() ? json(nullptr) : json(r.aisle)},
                      {"bay", r.bay},
                      {"x", r.x},
                      {"y", r.y},
                      {"distance", std::isfinite(r.distance) ? json(r.distance)
                                                             : json(nullptr)},
+                     {"service_round_trip_m", std::isfinite(r.service_round_trip)
+                                                  ? json(r.service_round_trip)
+                                                  : json(nullptr)},
+                     {"service_station", r.service_station.empty()
+                                             ? json(nullptr)
+                                             : json(r.service_station)},
                      {"rank", r.rank}});
-    if (!std::isfinite(r.distance))
+    if (!std::isfinite(r.service_round_trip))
       ++unreachable;
   }
   for (auto &n : g.nodes)
@@ -356,6 +450,7 @@ Profile profile(const json &req, const Geometry &g) {
   p.dimensions_known = num(req, PHYSICAL[0]) > 0 &&
                        num(req, PHYSICAL[1]) > 0 &&
                        num(req, PHYSICAL[2]) > 0;
+  p.weight_known = num(req, PHYSICAL[3]) > 0;
   bool all = true;
   std::set<std::string> catalog;
   for (auto &d : g.catalog)
@@ -377,7 +472,6 @@ Profile profile(const json &req, const Geometry &g) {
       p.values[PHYSICAL[i]] = v;
     }
   }
-  p.weight_disabled = req.contains(PHYSICAL[3]) && num(req, PHYSICAL[3]) == 0;
   if (p.dimensions_known) {
     std::array<double, 3> item, slot, machine;
     for (int i = 0; i < 3; ++i) {

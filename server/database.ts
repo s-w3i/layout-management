@@ -8,6 +8,7 @@ import {
   stockStatuses,
   exactQuantity,
 } from "../shared/inventory.js";
+import { hierarchyErrors, locationProfile } from "../shared/attributeHierarchy.js";
 import { physicalKeys, type Row } from "../shared/model.js";
 import { correctSkuRows, skuRequirements } from "../shared/preparation.js";
 import { orderDateBounds, validDate } from "../shared/dates.js";
@@ -297,6 +298,8 @@ export class WarehouseDatabase {
     return state;
   }
   saveWorkspace(id: string, state: Row) {
+    const issue = hierarchyErrors(state.project ?? {})[0];
+    if (issue) throw new DataError(issue);
     if (!Number.isSafeInteger(state._save_revision) || state._save_revision < 1)
       throw new DataError("A positive workspace revision is required");
     const inputs = {
@@ -898,9 +901,8 @@ export class WarehouseDatabase {
             }
           for (const field of ["chilled", "tablet", "flammable"])
             if (Object.hasOwn(row, field)) {
-              const value = String(row[field]).toLowerCase();
-              if (!value) delete attributes[field];
-              else if (["true", "1", "false", "0"].includes(value))
+              const value = String(row[field] ?? "").trim().toLowerCase();
+              if (["", "true", "1", "false", "0"].includes(value))
                 attributes[field] = ["true", "1"].includes(value);
               else
                 throw new DataError(
@@ -991,6 +993,8 @@ export class WarehouseDatabase {
   ) {
     return this.transaction(() => {
       this.required("SELECT 1 FROM workspaces WHERE id=?", id);
+      const issue = hierarchyErrors(project)[0];
+      if (issue) throw new DataError(issue);
       const previous = this.get("SELECT * FROM warehouses WHERE id=?", id);
       const zone = timeZone || previous?.time_zone || "UTC";
       try {
@@ -1331,13 +1335,9 @@ export class WarehouseDatabase {
     const project = this.warehouseContext(warehouseId).project;
     const defaults = project.warehouse_storage_defaults || {},
       details = decode(location.details_json);
-    const profile: Row = { ...defaults };
     const address = String(details.address || details.zone || "");
-    let prefix = "";
-    for (const segment of address.split("/")) {
-      prefix = prefix ? prefix + "/" + segment : segment;
-      Object.assign(profile, project.location_attributes?.[prefix] || {});
-    }
+    const local = locationProfile(project, address);
+    const profile: Row = { ...defaults, ...local };
     let known = 0;
     for (const field of [
       "max_item_length",
@@ -1352,12 +1352,22 @@ export class WarehouseDatabase {
       }
     }
     let flagsKnown = true;
-    for (const field of ["chilled", "tablet", "flammable"])
-      if (a[field] === true) {
+    if (project.attribute_hierarchy) {
+      for (const group of project.attribute_hierarchy)
+        for (const key of group) {
+          if (typeof a[key] !== "boolean")
+            throw new DataError(`SKU ${sku} is missing ${key}`);
+          if (typeof local[key] !== "boolean" || local[key] !== a[key])
+            throw new DataError(`SKU ${sku} requires ${key}=${a[key]} at ${locationId}`);
+        }
+    } else {
+      for (const field of ["chilled", "tablet", "flammable"]) {
+        if (a[field] !== true) continue;
         if (profile[field] === false)
           throw new DataError(`SKU ${sku} requires ${field} at ${locationId}`);
         if (profile[field] !== true) flagsKnown = false;
       }
+    }
     return known === 4 && flagsKnown ? "ITEM_CHECKED" : "UNVERIFIED";
   }
   private targetPosition(
