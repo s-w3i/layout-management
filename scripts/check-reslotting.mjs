@@ -1,5 +1,5 @@
 // Run headless acceptance in a fresh disposable database. Keep outputs for inspection.
-import { cpSync, mkdirSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -71,7 +71,60 @@ for (const sys of systems) {
   assert.equal(second.metrics.picked, 1);
   console.log(sys, "split order, refill and next period passed");
 }
+async function upload(sys, name, csv) {
+  const before = get(sys);
+  post(sys, "import", { name, csv });
+  const staged = await idle(sys);
+  assert.equal(staged.history, before.history);
+  assert.equal(staged.stage, "ready");
+  assert.ok(staged.batch);
+}
+async function selectMonth(sys, month) {
+  const name = "unseen_" + month + ".csv";
+  await upload(sys, name, readFileSync(join(root, "baseline", name), "utf8"));
+  post(sys, "start", { frequency: "monthly" });
+}
 for (const sys of systems) {
+  await upload(
+    sys,
+    "example.csv",
+    "date,sku,quantity_ea\n2025-03-04,135075,4\n",
+  );
+  const staged = get(sys);
+  post(sys, "review");
+  const manual = await idle(sys);
+  assert.equal(manual.proposal.manual, true);
+  assert.equal(manual.proposal.cutoff, staged.start);
+  assert.ok(manual.proposal.swaps.length);
+  post(sys, "approve");
+  const edited = await idle(sys);
+  assert.equal(edited.stage, "ready");
+  assert.equal(edited.version, staged.version + 1);
+  assert.deepEqual(edited.batch, staged.batch);
+  assert.equal(edited.history, staged.history);
+  assert.equal(edited.periods.length, 0);
+  const cells = service.map(sys).cells;
+  const mock = post(sys, "mock");
+  assert.equal(mock.history, staged.history + 1);
+  assert.equal(mock.start, "2025-03-05");
+  assert.equal(mock.stage, "ready");
+  assert.equal(mock.periods.length, 0);
+  assert.deepEqual(service.map(sys).cells, cells);
+  post(sys, "review");
+  const fresh = await idle(sys);
+  assert.equal(fresh.proposal.cutoff, mock.start);
+  assert.equal(fresh.proposal.from, "2025-02-05");
+  post(sys, "reject");
+  assert.equal(get(sys).stage, "ready");
+  console.log(
+    sys,
+    "manual approval leaves the CSV untouched and mock completion only updates history",
+  );
+  await upload(
+    sys,
+    "second.csv",
+    "date,sku,quantity_ea\n2025-03-10,135075,4\n",
+  );
   post(sys, "start", { frequency: "weekly" });
   const pending = get(sys);
   post(sys, "skip");
@@ -84,7 +137,7 @@ for (const sys of systems) {
 const asrs = get("asrs");
 post("amr", "resetAll", { other: asrs.attempt, otherRevision: asrs.revision });
 assert.notEqual(get("asrs").attempt, asrs.attempt);
-for (const sys of systems) post(sys, "start", { frequency: "monthly" });
+for (const sys of systems) await selectMonth(sys, "august");
 service.close();
 service = new Reslotting(root);
 async function run(sys) {
@@ -92,6 +145,7 @@ async function run(sys) {
   assert.equal(initial.stage, "waiting");
   const summaries = [];
   for (const month of ["08", "09"]) {
+    if (month === "09") await selectMonth(sys, "september");
     const prior = get(sys);
     post(sys, "review");
     const preview = await idle(sys);
@@ -113,7 +167,7 @@ async function run(sys) {
       );
     service.submit(sys, decision);
     const done = await idle(sys);
-    assert.equal(done.stage, month === "08" ? "waiting" : "complete");
+    assert.equal(done.stage, "ready");
     const period = done.periods[0];
     console.log(sys, month, period.metrics);
     assert.equal(done.history, prior.history + period.metrics.lines);
@@ -148,7 +202,7 @@ async function run(sys) {
   assert.equal(empty.proposal.swaps.length, 0);
   assert.throws(() => post(sys, "approve"), /No changes/);
   post(sys, "reject");
-  assert.equal(get(sys).stage, "complete");
+  assert.equal(get(sys).stage, "ready");
   const after = post(sys, "reset");
   assert.equal(after.history, 982992);
   assert.equal(after.version, 0);

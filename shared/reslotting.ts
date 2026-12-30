@@ -55,7 +55,22 @@ export type Proposal = {
 };
 export type Decision = "approve" | "skip" | "reject";
 export type Comparison = ReturnType<typeof comparePerformance>;
+export type Upload = {
+  id: string;
+  name: string;
+  days: { date: string; rows: number; units: number }[];
+};
+export type Slice = {
+  id: string;
+  name: string;
+  start: string;
+  end: string;
+  rows: number;
+  units: number;
+  mock?: boolean;
+};
 export type Period = {
+  file?: Slice;
   id: string;
   attempt: string;
   start: string;
@@ -95,6 +110,12 @@ export type Report = {
   stage: "ready" | "waiting" | "review" | "running" | "complete";
   proposal?: Proposal;
   periods: Period[];
+  batch?: Slice;
+  remaining?: number;
+  afterMock?: boolean;
+  completed: Slice[];
+  baseEnd: string;
+  legacyEnd?: string;
   eligible: number;
   skus: number;
   name: string;
@@ -102,13 +123,28 @@ export type Report = {
   job?: string;
   queued?: string;
 };
-export const firstDate = "2023-08-01",
-  stopDate = "2023-10-01";
+export function dayAfter(day: string) {
+  return new Date(Date.parse(day) + 86400000).toISOString().slice(0, 10);
+}
+export function lookback(end: string, frequency: Frequency) {
+  const d = new Date(end);
+  if (frequency === "weekly") d.setUTCDate(d.getUTCDate() - 7);
+  else {
+    const n = d.getUTCDate();
+    d.setUTCMonth(d.getUTCMonth() - (frequency === "quarterly" ? 3 : 1), 1);
+    const last = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0));
+    d.setUTCDate(Math.min(n, last.getUTCDate()));
+  }
+  return d.toISOString().slice(0, 10);
+}
 export function nextDate(start: string, frequency: Frequency) {
   const d = new Date(start + "T00:00:00Z");
   if (frequency === "weekly") d.setUTCDate(d.getUTCDate() + 7);
-  else d.setUTCMonth(d.getUTCMonth() + (frequency === "monthly" ? 1 : 3));
-  return [stopDate, d.toISOString().slice(0, 10)].sort()[0];
+  else {
+    const months = frequency === "monthly" ? 1 : 3 - (d.getUTCMonth() % 3);
+    d.setUTCMonth(d.getUTCMonth() + months, 1);
+  }
+  return d.toISOString().slice(0, 10);
 }
 export function previousDate(start: string) {
   return new Date(Date.parse(start) - 86400000).toISOString().slice(0, 10);

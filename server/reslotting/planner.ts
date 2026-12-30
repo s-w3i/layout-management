@@ -1,3 +1,5 @@
+import { lookback, type Frequency } from "../../shared/reslotting.js";
+import { seenCsv, type Seen } from "./imports.js";
 import { randomUUID } from "node:crypto";
 import {
   asrsSettings,
@@ -17,7 +19,7 @@ import {
   applySwaps,
   asrsModel,
   type Baseline,
-  orders,
+  parseOrders,
   validate,
 } from "./data.js";
 
@@ -67,18 +69,18 @@ export function history(
   root: string,
   b: Baseline,
   start: string,
-  frequency: string,
+  frequency: Frequency,
+  seen: Seen,
 ): Workload {
-  const date = new Date(start);
-  if (frequency === "weekly") date.setUTCDate(date.getUTCDate() - 7);
-  else
-    date.setUTCMonth(date.getUTCMonth() - (frequency === "quarterly" ? 3 : 1));
-  const from = date.toISOString().slice(0, 10);
+  const from = lookback(start, frequency);
   return {
     from,
     cutoff: start,
     observed: false,
-    visits: allocate(b, orders(root, from, start)),
+    visits: allocate(
+      b,
+      parseOrders(Buffer.concat([...seenCsv(root, seen, from, start)])),
+    ),
   };
 }
 

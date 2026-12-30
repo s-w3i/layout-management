@@ -4,7 +4,7 @@ A web application for warehouse layout planning, inventory management and ASRS s
 
 ## Reslotting test worktree
 
-Use [the reslotting run guide](docs/RESLOTTING.md) for the separate AMR and ASRS test environment, monthly approval workflow, and validation results. Start it with `./scripts/reslotting.sh`.
+Use [the reslotting run guide](docs/RESLOTTING.md) for the separate AMR and ASRS test environment, manual review using the latest completed history, optional CSV tests and validation results. Start it with `./scripts/reslotting.sh`.
 
 ## Local setup prerequisites
 

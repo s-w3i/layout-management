@@ -13,6 +13,7 @@ import { randomUUID } from "node:crypto";
 import {
   comparePerformance,
   nextDate,
+  lookback,
   type Metrics,
   type System,
 } from "../shared/reslotting.js";
@@ -25,7 +26,13 @@ import {
   initial,
   orders,
 } from "../server/reslotting/data.js";
-import { allocate } from "../server/reslotting/planner.js";
+import {
+  importCsv,
+  filePeriod,
+  uploadedOrders,
+} from "../server/reslotting/imports.js";
+import { setTimeout as wait } from "node:timers/promises";
+import { allocate, history } from "../server/reslotting/planner.js";
 import { Reslotting } from "../server/reslotting/service.js";
 import { AsrsEngine } from "../server/asrs-engine.js";
 import { asrsSettings, type AsrsModel } from "../shared/asrs.js";
@@ -57,7 +64,10 @@ function fixture() {
         name: system,
         layout: { assignments: cells },
         geometry: {},
-        request: { project: {} },
+        request: {
+          project: {},
+          settings: { start_date: "2023-01-03", end_date: "2023-07-31" },
+        },
       }),
     );
   const header =
@@ -81,11 +91,15 @@ function fixture() {
   };
 }
 
-test("Calendar boundaries are exclusive and stop before October", () => {
+test("Calendar boundaries and lookbacks continue past example dates", () => {
   assert.equal(nextDate("2023-08-01", "monthly"), "2023-09-01");
   assert.equal(nextDate("2023-08-29", "weekly"), "2023-09-05");
   assert.equal(nextDate("2023-08-01", "quarterly"), "2023-10-01");
-  assert.equal(nextDate("2023-09-26", "weekly"), "2023-10-01");
+  assert.equal(nextDate("2023-09-26", "weekly"), "2023-10-03");
+  assert.equal(nextDate("2025-11-20", "quarterly"), "2026-01-01");
+  assert.equal(lookback("2024-03-31", "monthly"), "2024-02-29");
+  assert.equal(lookback("2025-01-01", "quarterly"), "2024-10-01");
+  assert.equal(lookback("2025-03-04", "weekly"), "2025-02-25");
 });
 
 test("CSV slices use one header and never require a future file", (t) => {
@@ -149,12 +163,149 @@ for (const sys of ["amr", "asrs"] as System[]) {
     },
   );
 }
-test("Review holds across restart, guards retries, prevents stale approvals and resets cleanly", (t) => {
+test("CSV tests validate all rows and retain quoted values and stable row IDs", (t) => {
+  const f = fixture();
+  t.after(f.cleanup);
+  const b = baseline(f.root, "amr");
+  const read = (csv: string) =>
+    importCsv(f.root, b, "orders.csv", csv, "2023-08-01");
+  const header = "date,sku,quantity_ea\n";
+  assert.throws(() => read("sku,quantity\nA,1"), /headers/);
+  assert.throws(() => read(header), /no orders/);
+  for (const [line, message] of [
+    ["2023-07-31,A,1", /already includes/],
+    ["2025-01-01,X,5", /no assigned/],
+    ["2025-02-29,A,1", /valid YYYY/],
+    ["2024-02-29,A,-1", /positive whole/],
+    ["2024-02-29,A,1.5", /positive whole/],
+    ["2024-02-29,B,0", /positive whole/],
+  ] as const)
+    assert.throws(() => read(header + "2024-01-01,B,1\n" + line), message);
+  const upload = read(
+    '﻿Date,SKU,quantity,Store,Time\n2025-02-05,B,2,S,09:30\n2025-02-03,A,3,"S, 2",10:15',
+  );
+  const part = filePeriod(upload, "weekly");
+  assert.equal(part.start, "2025-02-03");
+  assert.equal(part.units, 5);
+  const lines = uploadedOrders(f.root, part);
+  assert.deepEqual(
+    lines.map((l) => l.source_row),
+    [2, 1],
+  );
+  assert.equal(lines[0].store, "S, 2");
+  assert.equal(lines[0].source_time, "10:15:00");
+});
+
+async function stageCsv(service: Reslotting, system: System, csv: string) {
+  const { attempt, revision } = service.report(system);
+  service.submit(system, {
+    action: "import",
+    name: "orders.csv",
+    csv,
+    request: randomUUID(),
+    attempt,
+    revision,
+  });
+  for (let n = 0; n < 500; n++) {
+    const state = service.report(system);
+    if (!state.job) {
+      assert.equal(state.error, undefined);
+      return state;
+    }
+    await wait(20);
+  }
+  throw new Error("CSV validation timed out");
+}
+for (const system of ["amr", "asrs"] as const) {
+  test(
+    system +
+      " mock uses only completed CSV dates, keeps later rows pending and resets history",
+    async (t) => {
+      const f = fixture();
+      t.after(f.cleanup);
+      const service = new Reslotting(f.root);
+      try {
+        const state = () => service.report(system);
+        const csv = () => Buffer.concat([...service.export(system)]).toString();
+        function command(action: string, options = {}) {
+          const { attempt, revision } = state();
+          return {
+            request: randomUUID(),
+            action,
+            revision,
+            attempt,
+            ...options,
+          };
+        }
+        const run = (action: string, extra = {}) =>
+          service.submit(system, command(action, extra));
+        const initial = csv();
+        const b = baseline(f.root, system);
+        const usage = () =>
+          history(f.root, b, state().start, state().frequency, state()).visits;
+        const old = usage();
+        assert.throws(
+          () => run("start", { frequency: "monthly" }),
+          /Import a test CSV/,
+        );
+        const staged = await stageCsv(
+          service,
+          system,
+          "date,sku,quantity_ea\n2025-02-02,A,3\n2025-01-06,B,5\n2025-01-31,B,2",
+        );
+        assert.equal(csv(), initial);
+        assert.deepEqual(usage(), old);
+        assert.equal(staged.batch?.rows, 2);
+        assert.equal(run("schedule", { frequency: "weekly" }).batch?.rows, 1);
+        run("schedule", { frequency: "monthly" });
+        const request = command("mock");
+        const first = service.submit(system, request);
+        assert.equal(first.stage, "waiting");
+        assert.ok(first.afterMock);
+        assert.equal(first.history, 3);
+        assert.equal(first.remaining, 1);
+        assert.equal(first.version, 0);
+        assert.equal(first.periods.length, 0);
+        assert.equal(service.submit(system, request).history, 3);
+        assert.equal(first.start, "2025-02-01");
+        assert.equal(usage().id2.units, 7);
+        assert.equal(usage().id0.units, 0);
+        assert.doesNotMatch(csv(), /2025-02-02|2023-08-01/);
+        assert.equal(run("skip").stage, "ready");
+        assert.equal(state().remaining, 1);
+        const second = run("mock");
+        assert.equal(second.stage, "ready");
+        assert.equal(second.history, 4);
+        assert.equal(second.batch, undefined);
+        assert.match(csv(), /2025-02-02/);
+        assert.equal(usage().id0.units, 3);
+        assert.equal(csv().trim().split("\n").length, 5);
+        assert.equal(
+          service.report(system === "amr" ? "asrs" : "amr").history,
+          1,
+        );
+        run("reset");
+        assert.equal(csv(), initial);
+        assert.equal(state().completed.length, 0);
+        await stageCsv(service, system, "date,sku,quantity_ea\n2026-01-02,A,2");
+        assert.equal(run("discard").batch, undefined);
+        assert.equal(csv(), initial);
+      } finally {
+        service.close();
+      }
+    },
+  );
+}
+test("Review holds across restart, guards retries, prevents stale approvals and resets cleanly", async (t) => {
   const f = fixture();
   t.after(f.cleanup);
   let service = new Reslotting(f.root);
   try {
-    const s = service.report("amr");
+    const s = await stageCsv(
+      service,
+      "amr",
+      "date,sku,quantity_ea\n2024-11-01,A,4\n",
+    );
     const request = {
       request: randomUUID(),
       attempt: s.attempt,

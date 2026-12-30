@@ -1,3 +1,5 @@
+import { uploadedOrders } from "./imports.js";
+import type { Slice } from "../../shared/reslotting.js";
 import { spawnSync } from "node:child_process";
 import { asrsSettings, type SimulationOrder } from "../../shared/asrs.js";
 import { defaultService } from "../../shared/amr.js";
@@ -200,8 +202,14 @@ export function replayPeriod(
   stock: Inventory,
   start: string,
   end: string,
+  file?: Slice,
 ) {
-  const result = replay(b, stock, start, orders(root, start, end));
+  const result = replay(
+    b,
+    stock,
+    start,
+    file ? uploadedOrders(root, file) : orders(root, start, end),
+  );
   result.stock.delay = Math.max(
     0,
     result.metrics.elapsed - (Date.parse(end) - Date.parse(start)) / 1000,

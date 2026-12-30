@@ -1086,7 +1086,7 @@ export default function App() {
                   ? "Prepare historical demand, explore SKU relationships and resolve missing data before warehouse generation."
                   : area === "simulation"
                     ? "Watch the warehouse and follow task progress in real time."
-                    : area === "reslotting" ? "Review proposed exchanges, test them on generated orders and compare performance."
+                    : area === "reslotting" ? "Generate suggestions from the latest order history, review the changes and approve the layout."
                     : area === "management"
                       ? "Manage warehouse records and operational stock, then provide versioned data to external systems."
                       : area === "operations"

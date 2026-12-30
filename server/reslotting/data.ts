@@ -24,6 +24,7 @@ export function file(root: string, name: string) {
     throw new Error("Baseline changed: " + name);
   return data;
 }
+// Only archived trials created before CSV selection use these date ranges.
 const sources = [
   ["2023-01-03", "2023-08-01", "seen_initial.csv"],
   ["2023-08-01", "2023-09-01", "unseen_august.csv"],
@@ -42,6 +43,9 @@ function offset(buf: Buffer, date: string) {
   }
   return lo;
 }
+export function csvBody(data: Buffer, start: string, end: string) {
+  return data.subarray(offset(data, start), offset(data, end));
+}
 export function* csvRange(root: string, start: string, end: string) {
   let header = true;
   for (const [first, last, name] of sources) {
@@ -49,7 +53,7 @@ export function* csvRange(root: string, start: string, end: string) {
     const data = file(root, name);
     if (header) yield data.subarray(0, data.indexOf(10) + 1);
     header = false;
-    yield data.subarray(offset(data, start), offset(data, end));
+    yield csvBody(data, start, end);
   }
 }
 export function orders(
@@ -57,14 +61,18 @@ export function orders(
   start: string,
   end: string,
 ): SimulationOrder[] {
-  const rows: Row[] = parse(Buffer.concat([...csvRange(root, start, end)]), {
+  return parseOrders(Buffer.concat([...csvRange(root, start, end)]), true);
+}
+export function parseOrders(csv: Buffer, legacy = false): SimulationOrder[] {
+  const rows: Row[] = parse(csv, {
     columns: true,
   });
-  return rows.map((r) => ({
-    source_row:
-      Number(r.source_row) +
-      sources.findIndex(([first, last]) => r.date >= first && r.date < last) *
-        2000000,
+  return rows.map((r, i) => ({
+    source_row: !legacy
+      ? i + 1
+      : Number(r.source_row) +
+        sources.findIndex(([first, last]) => r.date >= first && r.date < last) *
+          2000000,
     sku: r.sku,
     date: r.date,
     store: r.store,

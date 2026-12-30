@@ -7,9 +7,11 @@ import type { Row } from "../../shared/model.js";
 import {
   comparePerformance,
   defaultPolicy,
-  firstDate,
+  dayAfter,
+  lookback,
+  type Upload,
+  type Slice,
   nextDate,
-  stopDate,
   type Inventory,
   type Period,
   type Proposal,
@@ -23,12 +25,13 @@ import {
   applySwaps,
   baseline,
   cells,
-  csvRange,
+  file as baselineFile,
   fingerprint,
   initial,
   manifest,
   type Baseline,
 } from "./data.js";
+import { filePeriod, importedBody, seenCsv } from "./imports.js";
 import type { Workload } from "./planner.js";
 import type { Work } from "./worker.js";
 
@@ -45,6 +48,7 @@ interface State extends Omit<Report, "periods" | "job"> {
   pending?: Boundary;
   manualReturn?: Report["stage"];
   manualChange?: Boundary;
+  upload?: Upload;
 }
 interface Saved {
   period: Period;
@@ -96,7 +100,10 @@ export class Reslotting {
   private fresh(system: System, revision = 0): State {
     const m = manifest(this.root),
       b = this.input(system);
+    const firstDate = dayAfter(b.request.settings.end_date);
     return {
+      baseEnd: firstDate,
+      completed: [],
       system,
       attempt: randomUUID(),
       revision,
@@ -131,6 +138,18 @@ export class Reslotting {
       this.identity !== fingerprint(JSON.stringify(manifest(this.root)))
     )
       throw new Error("Baseline changed. Use a separate DATA_DIR.");
+    // Older attempts may include finished bundled runs. Preserve those rows and archives,
+    // but never schedule an unselected bundled file on a subsequent review.
+    if (!s.baseEnd) {
+      s.baseEnd = dayAfter(this.input(system).request.settings.end_date);
+      if (s.start > s.baseEnd) s.legacyEnd = s.start;
+      s.completed = [];
+      if (s.stage === "complete" || s.stage === "running") {
+        s.stage = "ready";
+        s.pending = undefined;
+      }
+      if (s.stage === "waiting" || s.stage === "review") s.afterMock = true;
+    }
     return s;
   }
   private save(s: State, record?: Row, period?: Saved, grouped = false) {
@@ -184,6 +203,7 @@ export class Reslotting {
       pending,
       manualReturn,
       manualChange,
+      upload,
       ...s
     } = this.get(system);
     const periods = this.db
@@ -193,6 +213,8 @@ export class Reslotting {
     const preview = this.previews.get(system);
     return {
       ...s,
+      batch: upload ? filePeriod(upload, s.frequency) : undefined,
+      remaining: upload?.days.reduce((sum, d) => sum + d.rows, 0),
       periods,
       proposal: s.proposal ?? preview?.proposal,
       error: s.error ?? preview?.error,
@@ -215,7 +237,13 @@ export class Reslotting {
     };
   }
   export(system: System) {
-    return csvRange(this.root, "2023-01-03", this.get(system).start);
+    const state = this.get(system);
+    return seenCsv(this.root, state, "0001-01-01", state.start);
+  }
+  example(month: string) {
+    if (month !== "august" && month !== "september")
+      throw new Error("Unknown sample");
+    return baselineFile(this.root, "unseen_" + month + ".csv");
   }
   archive(system: System, id: string) {
     return this.saved(system, id);
@@ -272,6 +300,21 @@ export class Reslotting {
       end: s.end,
     };
   }
+  private workload(s: State) {
+    // Reuse observed slot visits only for the matching window. Imported mocks have no events.
+    return {
+      seen: {
+        baseEnd: s.baseEnd,
+        legacyEnd: s.legacyEnd,
+        completed: s.completed,
+      },
+      activity:
+        s.activity?.from === lookback(s.start, s.frequency) &&
+        s.activity.cutoff === s.start
+          ? s.activity
+          : undefined,
+    };
+  }
   private plan(s: State, manual: boolean) {
     this.launch(
       s,
@@ -281,7 +324,7 @@ export class Reslotting {
         frequency: s.frequency,
         manual,
         policy: s.policy,
-        activity: s.activity,
+        ...this.workload(s),
       },
       "Checking compatible positions",
       (proposal: Proposal, current) => {
@@ -295,19 +338,50 @@ export class Reslotting {
       },
     );
   }
+  private append(s: State, part: Slice) {
+    if (!s.upload || s.upload.id !== part.id || part.start < s.start)
+      conflict("The CSV period changed.");
+    s.history += part.rows;
+    s.start = part.end;
+    s.completed.push(part);
+    const file = s.upload!;
+    file.days = file.days.filter((d) => d.date >= part.end);
+    if (!file.days.length) s.upload = undefined;
+    s.end = s.upload
+      ? filePeriod(s.upload, s.frequency).end
+      : nextDate(s.start, s.frequency);
+  }
   private run(s: State) {
     if (!s.pending || s.stage !== "running")
       throw new Error("Missing period opening");
+    const part = s.upload ? filePeriod(s.upload, s.frequency) : undefined;
+    if (!part) throw new Error("Import a test CSV first.");
     this.launch(
       s,
-      { ...this.work(s), kind: "replay" },
-      "Running " + s.start + " to " + s.end + " (exclusive)",
+      {
+        ...this.work(s),
+        kind: "replay",
+        file: part,
+        start: part.start,
+        end: part.end,
+      },
+      "Running " +
+        part.name +
+        " · " +
+        part.start +
+        " to " +
+        part.end +
+        " (exclusive)",
       (result: Replay, state) => {
-        const { start, end, attempt, version, pending, stock } = state;
+        const { attempt, version, pending, stock } = state;
+        const { start, end } = part;
+        if (result.metrics.lines !== part.rows)
+          throw new Error("Replay did not process every CSV line");
         if (!pending || state.stage !== "running")
           conflict("Period no longer active");
         const { before, proposal, decision } = pending!;
         const period: Period = {
+          file: part,
           id: randomUUID(),
           attempt,
           start,
@@ -332,13 +406,11 @@ export class Reslotting {
           observed: true,
           visits: result.visits,
         };
-        state.history += result.metrics.lines;
-        state.start = end;
-        state.end = nextDate(end, state.frequency);
+        this.append(state, part);
         state.stock = result.stock;
         state.pending = undefined;
         state.error = undefined;
-        state.stage = end === stopDate ? "complete" : "waiting";
+        state.stage = state.upload ? "waiting" : "ready";
         this.save(state, undefined, snapshot);
       },
     );
@@ -360,6 +432,7 @@ export class Reslotting {
       {
         ...this.work(s),
         kind: "compare",
+        file: p.file,
         stock: old,
         start: p.start,
         end: p.end,
@@ -405,7 +478,7 @@ export class Reslotting {
       kind: "plan",
       manual: true,
       policy: settings,
-      activity: s.activity,
+      ...this.workload(s),
       frequency: s.frequency,
     };
     child.send(work);
@@ -525,14 +598,59 @@ export class Reslotting {
       revision: s.revision,
       actor: "local user",
     };
-    if (action === "compare") {
+    if (action === "import" && s.stage === "ready") {
+      if (s.upload)
+        conflict("Remove unprocessed orders before importing another CSV.");
+      if (
+        typeof body.name !== "string" ||
+        !body.name.toLowerCase().endsWith(".csv") ||
+        body.name.length > 255 ||
+        typeof body.csv !== "string" ||
+        !body.csv.trim() ||
+        Buffer.byteLength(body.csv) > 64 * 1024 * 1024
+      )
+        throw new Error("Choose a non-empty CSV up to 64 MB.");
+      this.launch(
+        s,
+        { ...this.work(s), kind: "import", name: body.name, csv: body.csv },
+        "Checking CSV orders",
+        (upload: Upload, current) => {
+          current.upload = upload;
+          current.end = filePeriod(upload, current.frequency).end;
+          current.error = undefined;
+          this.save(current, { ...record, file: upload.id, name: upload.name });
+        },
+      );
+    } else if (action === "discard" && s.stage === "ready") {
+      s.upload = undefined;
+      s.end = nextDate(s.start, s.frequency);
+      this.save(s, record);
+    } else if (action === "mock" && s.stage === "ready") {
+      if (!s.upload) throw new Error("Import a test CSV first.");
+      const part = { ...filePeriod(s.upload, s.frequency), mock: true };
+      importedBody(this.root, part);
+      this.append(s, part);
+      s.activity = undefined;
+      s.manualChange = undefined;
+      s.afterMock =
+        !!s.upload || part.end === nextDate(part.start, s.frequency);
+      s.stage = s.afterMock ? "waiting" : "ready";
+      this.save(s, { ...record, part });
+    } else if (action === "compare") {
       this.compare(s, body.period);
-    } else if (action === "start" && s.stage === "ready") {
+    } else if (
+      (action === "schedule" || action === "start") &&
+      s.stage === "ready"
+    ) {
       if (!["monthly", "weekly", "quarterly"].includes(body.frequency))
         throw new Error("Unknown schedule");
+      if (action === "start" && !s.upload)
+        throw new Error("Import a test CSV before starting a simulation.");
       s.frequency = body.frequency;
-      s.end = nextDate(s.start, s.frequency);
-      s.stage = "waiting";
+      s.end = s.upload
+        ? filePeriod(s.upload, s.frequency).end
+        : nextDate(s.start, s.frequency);
+      if (action === "start") s.stage = "waiting";
       this.save(s, record);
     } else if (action === "resume" && s.stage === "running") {
       this.run(s);
@@ -542,7 +660,8 @@ export class Reslotting {
       s.policy = nextPolicy;
       this.plan(
         s,
-        s.stage !== "waiting" && (s.stage !== "review" || !!s.manualReturn),
+        !!s.afterMock ||
+          (s.stage !== "waiting" && (s.stage !== "review" || !!s.manualReturn)),
       );
     } else if (
       (action === "skip" && s.stage === "waiting") ||
@@ -554,7 +673,9 @@ export class Reslotting {
         conflict("Proposal changed. Refresh the preview.");
       const decide = (current: State, stock: Inventory) => {
         const proposal = current.proposal,
-          manual = current.manualReturn;
+          manual = current.afterMock ? "ready" : current.manualReturn;
+        if (!manual && !current.upload) conflict("No CSV selected for replay.");
+        current.afterMock = undefined;
         const boundary = {
           stock: current.stock,
           before: current.version,

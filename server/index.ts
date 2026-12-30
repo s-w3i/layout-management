@@ -294,17 +294,26 @@ const server = createServer(async (req, res) => {
     if (req.method === "GET" && url.pathname === "/api/reslotting/windows") {
       const windows = reslotting
         ? (["amr", "asrs"] as const).flatMap((system) => {
-            const { stage, start, attempt, revision, job } =
+            const { stage, start, attempt, revision, job, batch, afterMock } =
               reslotting.report(system);
             return (stage === "waiting" || stage === "review") && !job
-              ? [{ system, stage, start, attempt, revision }]
+              ? [
+                  {
+                    system,
+                    stage,
+                    start: afterMock ? start : (batch?.start ?? start),
+                    attempt,
+                    revision,
+                    afterMock,
+                  },
+                ]
               : [];
           })
         : [];
       return send(res, 200, { available: !!reslotting, windows });
     }
     const test =
-      /^\/api\/reslotting\/(amr|asrs)(?:\/(map|seen.csv|period))?$/.exec(
+      /^\/api\/reslotting\/(amr|asrs)(?:\/(map|seen\.csv|example\.csv|period))?$/.exec(
         url.pathname,
       );
     if (test) {
@@ -315,6 +324,16 @@ const server = createServer(async (req, res) => {
         });
       const system = test[1] === "amr" ? "amr" : "asrs";
       if (req.method === "GET") {
+        if (test[2] === "example.csv") {
+          const month = url.searchParams.get("month") ?? "";
+          const data = reslotting.example(month);
+          res.writeHead(200, {
+            "Content-Type": "text/csv;charset=utf-8",
+            "Content-Disposition": `attachment; filename="unseen_${month}.csv"`,
+          });
+          res.end(data);
+          return;
+        }
         if (test[2] === "seen.csv") {
           res.writeHead(200, {
             "Content-Type": "text/csv;charset=utf-8",
@@ -344,7 +363,11 @@ const server = createServer(async (req, res) => {
         );
       }
       if (req.method === "POST" && !test[2] && !stopping)
-        return send(res, 200, reslotting.submit(system, await body(req, 4096)));
+        return send(
+          res,
+          200,
+          reslotting.submit(system, await body(req, 80 * 1024 * 1024)),
+        );
       return send(res, 405, { error: "Unsupported action" });
     }
     if (url.pathname.startsWith("/api/amr/")) {

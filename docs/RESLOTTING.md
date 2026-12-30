@@ -9,17 +9,35 @@ cd /home/usern/layout_generator-reslotting
 ./scripts/reslotting.sh
 ```
 
-Open [AMR](http://127.0.0.1:4328/?reslotting=amr) or [ASRS](http://127.0.0.1:4328/?reslotting=asrs). The launcher sets its own data directory. Set `RESLOTTING_PORT` to use another port. The normal AMR and ASRS simulation screens retain their existing workflows. Use **Warehouse Management → Reslotting** for the period replay.
+Open [AMR](http://127.0.0.1:4328/?reslotting=amr) or [ASRS](http://127.0.0.1:4328/?reslotting=asrs). The launcher sets its own data directory. Set `RESLOTTING_PORT` to use another port. The normal AMR and ASRS simulation screens retain their existing workflows. Go to **Warehouse Management → Reslotting**.
 
-1. Choose AMR or ASRS. Check the date, layout version and history count. Each system starts at the end of July with 982,992 seen rows. The supplied worktree has an archived validation run for each system. Archived runs never populate the active test history.
-2. Choose **Monthly** and **Start test**. The first decision is due before August. **Skip this round** releases August on the existing layout. **Review now** generates a preview and keeps orders on hold. A browser refresh preserves the waiting state.
-3. Compare **Current**, **Proposed** and **Changes**. The orange outlines show changed racks. Search a SKU to inspect all its positions. Click a numbered exchange to isolate its two racks. The values in EA are actual units and assigned targets.
-4. **Approve** commits all highlighted positions together. **Reject** continues with the existing layout. No spare slot is needed. Neither action simulates how a worker would physically rearrange stock. An interrupted run can restart at its saved period opening.
-5. August uses 144,371 test lines and ends with 1,127,363 seen lines. After the last return and refill, the next decision opens for September. Its planner can use August visits. September adds 132,839 lines for a total of 1,260,202. There is no October workload.
-6. Use **Compare performance** after a period finishes. It replays the previous layout on the same opening quantities, equipment state, orders and supply. The tested result is reused. **Inspect approved changes** reopens the before and after positions. **Download run JSON** includes the inventory snapshots, proposal, per-load activity and per-SKU balances.
-7. **Data & inventory → Reslotting test history** exports all currently seen lines with source labels. **Reset test environment** restores the selected system. **Reset both systems** restores both initial layouts, all stock and supply, the July cutoff, the monthly schedule and pending review state. It stops active test jobs and retains completed runs separately.
+## Generate a proposal manually
 
-Weekly means seven-day periods anchored on August 1. Quarterly spans the two available months and stops at the beginning of October. A manual review uses the latest closed history. During active work it shows an advisory preview, then refreshes after that work finishes. Only a fresh approval changes the layout.
+1. Select **AMR** or **ASRS**. Check **Seen through**, the history count and the active layout version. The two systems keep independent test histories. This worktree starts with 982,992 real order lines through 31 July 2023.
+2. Set **Review schedule** in **Order history**. The selection is saved immediately while the system is idle. Weekly uses the last seven days, monthly the last month and quarterly the last three months. **Latest history** shows the exact dates through the last completed day. For example, the initial monthly review uses 1–31 July.
+3. Click **Generate suggestions**. The preview uses only completed history. It ignores files waiting for a test, archived attempts and future orders. During a running simulation the preview is advisory and refreshes at period close.
+4. Compare **Current**, **Proposed** and **Changes**. Orange outlines identify changed racks. Search a SKU to see its positions or select an exchange to inspect both racks. Quantities are in EA.
+5. **Approve** applies the reviewed changes together, keeping the current quantity with each load. **Reject** keeps the current layout. Neither action on a manual proposal starts a simulation, processes CSV orders or advances the date. No spare slot or physical relocation simulation is needed.
+
+## Test with a CSV
+
+Click **Open CSV test** and select **Import test orders**. You can download a sample with valid dates, choose a generated example or supply your own UTF-8 CSV up to 64 MB. Include the following three columns.
+
+```csv
+date,sku,quantity_ea
+2025-01-31,135075,4
+2025-02-02,110227,8
+```
+
+Use dates after **Seen through**, SKUs assigned in the selected layout and positive whole units. Optional columns are `store`, `source_time` (HH:MM or HH:MM:SS), `conversion`, `uom` and `order_reference`. Uploading checks the whole file and shows the next period, row count and units. No orders enter history yet. **Remove unprocessed orders** clears the pending selection and preserves completed periods.
+
+- **Mock completion** adds only the displayed period to test history. Stock, equipment and layout stay unchanged. Select **Review now** if a review is due, or **Generate suggestions** for a partial period. A mock records no performance measurements. For the example above, a monthly mock adds only 31 January. The next proposal uses January, and the February row stays pending until you choose another test action.
+- **Start CSV simulation** pauses before running the displayed period. **Skip this round** uses the current layout. **Review now** holds the orders until you approve or reject the proposal. After that decision the selected period runs with the corresponding layout. The simulator adds the orders to history after completing all returns and refills. A remaining period waits for another decision. A browser refresh preserves the review. An interrupted simulation can restart at its saved opening.
+- **Compare performance** is available on demand for completed simulations. It replays the previous layout with the same opening quantities, equipment state, orders and supply. **Inspect approved changes** shows the before and after positions. **Download run JSON** includes inventory snapshots, the proposal, activity and SKU balances.
+
+CSV periods start at the earliest pending date. Weekly covers up to seven days, monthly stops at the next calendar month and quarterly stops at the next calendar quarter. The date advances only through the last processed order date. There is no fixed test end date. August and September 2023 are optional example downloads. Import each file explicitly to reproduce the development trial below.
+
+Use **Data & inventory → Reslotting test history → Export seen CSV** to download the completed history with source labels. **Reset test environment** restores the selected system. **Reset both systems** restores both initial layouts, stock, supply, initial history and monthly schedules. Reset stops active test jobs, clears pending files and reviews, and retains completed simulation results in the archive.
 
 ## Where data comes from
 
@@ -35,11 +53,11 @@ The baseline lives in `.data/reslotting/baseline/`. It is ignored by Git. The pr
 
 Both regenerated layouts assign 1,516 of 1,524 SKUs. The eight exclusions remain in real history. The generator samples complete matching weekdays, including days with no orders. Seed 20230801 selects 150 products for increases and 150 for decreases. Eligible lines in those groups have a 60% duplication probability or a 45% omission probability, respectively. It preserves quantities, store, units, conversion and time of day. The same shifts apply across both test months. These synthetic stress tests cannot establish how future customer demand will change.
 
-The history is a view of the frozen real file plus completed ranges of the two generated files. A committed period advances the cutoff and count together. A retry cannot append a range twice. The source file and source row identify a record. The test clock uses warehouse-local dates (Asia/Kuala_Lumpur). Missed demand still enters history after the period finishes.
+The history combines the frozen real file with completed ranges of user-selected CSVs. Normalized uploads are stored locally under `.data/reslotting/imports/` by content hash so archived comparisons can replay the original orders after reset. A committed period advances the cutoff and count together. A retry cannot append a range twice. The source file and source row identify a record. The test clock uses warehouse-local dates (Asia/Kuala_Lumpur). Missed demand still enters history after the period finishes.
 
 ## How moves are selected
 
-The planner uses actual per-load visits during the last completed interval. July has no slot event log, so it estimates visits by allocating each ordered unit once across load capacities. For a future forecast, supply an alternative `Workload` to `suggest` in `server/reslotting/planner.ts`. No forecast is used here.
+The planner uses measured visits when the last completed simulation covers the selected history window exactly. For the initial review, mock orders and other windows, it estimates visits by allocating each ordered unit once across load capacities. For a future forecast, supply an alternative `Workload` to `suggest` in `server/reslotting/planner.ts`. No forecast is used here.
 
 - AMR groups compartments of the same SKU on one shelf. A shared refill contributes one visit across all its lines. Groups on other shelves compete independently. Route estimates include the five pick stations and WS6. The planner uses the smaller of the saving from recent activity and the saving implied by the duration-adjusted January–July reference. This limits one-month spikes. Shelf homes stay fixed.
 - ASRS evaluates each tote separately using rail, lift and fork time. Swaps remain within one crane. Ranking gives extra credit for reducing the busiest crane’s work. The tote identity and on-hand quantity follow the load.
@@ -81,6 +99,6 @@ DATA_DIR="$PWD/.data/rebuild" python3 scripts/prepare-reslotting.py ../layout_ge
 node scripts/check-reslotting.mjs
 ```
 
-The acceptance script copies the baseline into a new validation directory. It runs split orders, refills, a restart, cancellation, stale and repeated requests, two approved periods per system, comparisons, export counts and reset. It prints the results path. No simulation from this script changes the interactive test.
+The acceptance script copies the baseline into a new validation directory. It checks split orders, refills, manual approval with a staged CSV, mock completion, restart, cancellation, stale and repeated requests, two explicitly imported example periods per system, comparisons, export counts and reset. It prints the results path. No simulation from this script changes the interactive test.
 
 To return to the original version, stop the test launcher and use `/home/usern/layout_generator` on `web-based`. No branch switch, merge, database restore or deletion is necessary.

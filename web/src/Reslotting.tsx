@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   ArrowLeftRight,
-  CalendarDays,
+  FlaskConical,
   Download,
   RotateCcw,
   CirclePause,
@@ -12,6 +12,7 @@ import { MapCanvas } from "./MapCanvas";
 import {
   defaultPolicy,
   previousDate,
+  lookback,
   type Report,
   type Cell,
   type Policy,
@@ -25,6 +26,7 @@ import "./reslotting.css";
 
 const count = (value: number) =>
   value.toLocaleString("en-US", { maximumFractionDigits: 1 });
+const lineCount = (n: number) => count(n) + (n === 1 ? " line" : " lines");
 const hours = (n: number) =>
   (n / 3600).toLocaleString("en-US", { maximumFractionDigits: 2 }) + " h";
 const base = (system: System) => "/api/reslotting/" + system;
@@ -308,8 +310,9 @@ function ReviewMap({
           ) : (
             <div className="rs-line rs-decision">
               <p>
-                Approval updates the test layout immediately. No relocation time
-                is simulated.
+                {proposal.manual
+                  ? "Approval updates the layout only. It does not run orders."
+                  : "Approval applies the exchanges and resumes the selected CSV simulation. Rejection resumes with the current layout."}
               </p>
               <div className="rs-row">
                 <button
@@ -411,9 +414,9 @@ function Result({
         <a href={base(s.system) + "/period?id=" + p.id}>Download run JSON</a>
       </div>
       <p>
-        Layout v{p.before} → v{p.version} · {p.decision} · {p.changes} exchanges
-        · {count(m.lines - m.fulfilled)} unmet lines ·{" "}
-        {count(m.ordered - m.picked)} unmet units
+        {p.file?.name && p.file.name + " · "}Layout v{p.before} → v{p.version} ·{" "}
+        {p.decision} · {p.changes} exchanges · {count(m.lines - m.fulfilled)}{" "}
+        unmet lines · {count(m.ordered - m.picked)} unmet units
       </p>
       <div className="rs-table">
         <table>
@@ -495,6 +498,190 @@ function Result({
   );
 }
 
+function CsvTest({
+  s,
+  act,
+  busy,
+}: {
+  s: Report;
+  act: Dispatch;
+  busy: boolean;
+}) {
+  const [message, setMessage] = useState("");
+  const [reading, setReading] = useState(false);
+  const [expanded, setExpanded] = useState(!!s.batch);
+  const disabled = busy || reading || s.stage !== "ready";
+  async function choose(file: File) {
+    setMessage("");
+    if (
+      file.size > 64 * 1024 * 1024 ||
+      !file.name.toLowerCase().endsWith(".csv")
+    ) {
+      setMessage("Select a CSV file up to 64 MB.");
+      return;
+    }
+    setReading(true);
+    try {
+      await act("import", { name: file.name, csv: await file.text() });
+    } catch (e) {
+      setMessage((e as Error).message);
+    } finally {
+      setReading(false);
+    }
+  }
+  const batch = s.batch,
+    last = s.completed.at(-1);
+  return (
+    <section className="rs-box rs-csv">
+      <div className="rs-line">
+        <div>
+          <h2>Test with CSV</h2>
+          <p>
+            {batch
+              ? batch.name + " · " + lineCount(s.remaining!) + " pending"
+              : "Try the algorithm with additional orders in this isolated test."}
+          </p>
+        </div>
+        <button
+          className="button"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((v) => !v)}
+        >
+          <FlaskConical size={15} />
+          {expanded ? "Hide CSV test" : "Open CSV test"}
+        </button>
+      </div>
+      {expanded && (
+        <>
+          {!batch && (
+            <>
+              <label>
+                Import test orders
+                <input
+                  type="file"
+                  accept=".csv,text/csv"
+                  disabled={disabled}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = "";
+                    if (file) void choose(file);
+                  }}
+                />
+              </label>
+              <p>
+                Include <code>date</code>, <code>sku</code> and{" "}
+                <code>quantity_ea</code>. Use assigned SKUs, positive whole
+                units and dates from {s.start} onward. Optional columns include
+                store and source_time.
+              </p>
+              <div className="rs-row">
+                <a
+                  download="test-orders.csv"
+                  href={
+                    "data:text/csv;charset=utf-8," +
+                    encodeURIComponent(
+                      "date,sku,quantity_ea,store,source_time\r\n" +
+                        s.start +
+                        ",135075,8,TEST,09:00:00\r\n" +
+                        s.start +
+                        ",110227,3,TEST,09:15:00\r\n",
+                    )
+                  }
+                >
+                  Download sample CSV
+                </a>
+                {s.start <= "2023-08-01" && (
+                  <a href={base(s.system) + "/example.csv?month=august"}>
+                    August 2023 example
+                  </a>
+                )}
+                {s.start <= "2023-09-01" && (
+                  <a href={base(s.system) + "/example.csv?month=september"}>
+                    September 2023 example
+                  </a>
+                )}
+              </div>
+            </>
+          )}
+          {reading && <p>Reading CSV…</p>}
+          {message && (
+            <p role="alert" className="rs-warn">
+              {message}
+            </p>
+          )}
+          {batch && (
+            <>
+              <div className="rs-line">
+                <strong>
+                  Next period · {batch.start}
+                  {batch.start !== previousDate(batch.end)
+                    ? " – " + previousDate(batch.end)
+                    : ""}
+                </strong>
+                <span>
+                  {lineCount(batch.rows)} · {count(batch.units)} EA
+                </span>
+              </div>
+              <p>
+                These orders are excluded from suggestions until completed. Only
+                the displayed period will be added to test history.
+              </p>
+              <div className="rs-test-options">
+                <div>
+                  <h3>Quick algorithm test</h3>
+                  <p>
+                    Mark these orders as completed without running equipment or
+                    changing stock. Generate suggestions from the updated
+                    history.
+                  </p>
+                  <button
+                    className="button primary"
+                    disabled={disabled}
+                    onClick={() => act("mock")}
+                  >
+                    Mock completion
+                  </button>
+                </div>
+                <div>
+                  <h3>Simulation test</h3>
+                  <p>
+                    Pause for a layout decision, then replay the CSV with{" "}
+                    {s.system.toUpperCase()} equipment, inventory and
+                    replenishment. Compare results on demand.
+                  </p>
+                  <button
+                    className="button"
+                    disabled={disabled}
+                    onClick={() => act("start")}
+                  >
+                    Start CSV simulation
+                  </button>
+                </div>
+              </div>
+              <button
+                className="button button-small"
+                disabled={disabled}
+                onClick={() => act("discard")}
+              >
+                Remove unprocessed orders
+              </button>
+            </>
+          )}
+          {s.stage === "review" && (
+            <p>Finish the current layout review to use a CSV.</p>
+          )}
+        </>
+      )}
+      {last && (
+        <p>
+          Last {last.mock ? "mock completion" : "simulation"} · {last.name} ·{" "}
+          {lineCount(last.rows)} added through {previousDate(last.end)}.
+        </p>
+      )}
+    </section>
+  );
+}
+
 export default function Reslotting({
   dataOnly = false,
   open,
@@ -509,8 +696,7 @@ export default function Reslotting({
   const [report, setReport] = useState<Report>(),
     [error, setError] = useState(""),
     [loading, setLoading] = useState(false);
-  const [frequency, setFrequency] = useState<Frequency>("monthly"),
-    [policy, setPolicy] = useState<Policy>(defaultPolicy);
+  const [policy, setPolicy] = useState<Policy>(defaultPolicy);
   const s = report?.system === system ? report : undefined;
   useEffect(() => {
     let live = true,
@@ -544,7 +730,6 @@ export default function Reslotting({
   }, [system, loading]);
   useEffect(() => {
     if (s) {
-      setFrequency(s.frequency);
       setPolicy(s.policy);
     }
   }, [s?.attempt, s?.frequency, s?.proposal?.id]);
@@ -561,7 +746,7 @@ export default function Reslotting({
           attempt: s.attempt,
           revision: s.revision,
           proposal: s.proposal?.id,
-          frequency,
+          frequency: s.frequency,
           policy,
           ...extra,
         }),
@@ -579,7 +764,7 @@ export default function Reslotting({
       const other = await api(base(system === "amr" ? "asrs" : "amr"));
       if (
         confirm(
-          "Reset BOTH AMR and ASRS to the July baseline? This stops both tests and clears pending reviews. Completed results stay archived.",
+          "Reset both AMR and ASRS to their initial histories and layouts? This stops both tests and clears pending reviews. Completed results stay archived.",
         )
       )
         await act("resetAll", {
@@ -601,7 +786,7 @@ export default function Reslotting({
       <section className="rs-box">
         <div className="rs-line">
           <div className="rs-row">
-            <h2>{dataOnly ? "Reslotting test history" : "Test environment"}</h2>
+            <h2>{dataOnly ? "Reslotting test history" : "Order history"}</h2>
             <span className="rs-tag">Isolated</span>
           </div>
           <div className="rs-switch">
@@ -638,11 +823,22 @@ export default function Reslotting({
                 Historical lines<strong>{count(s.history)}</strong>
               </div>
               <div>
-                Test layout<strong>v{s.version}</strong>
+                Active layout<strong>v{s.version}</strong>
               </div>
               <div>
                 Review schedule
-                <strong>{s.stage === "ready" ? frequency : s.frequency}</strong>
+                <select
+                  aria-label="Review schedule"
+                  disabled={busy || s.stage !== "ready"}
+                  value={s.frequency}
+                  onChange={(e) =>
+                    act("schedule", { frequency: e.target.value as Frequency })
+                  }
+                >
+                  <option value="weekly">Weekly</option>
+                  <option value="monthly">Monthly</option>
+                  <option value="quarterly">Quarterly</option>
+                </select>
               </div>
             </div>
             <div className="rs-line">
@@ -659,7 +855,7 @@ export default function Reslotting({
                       confirm(
                         "Reset the entire " +
                           system.toUpperCase() +
-                          " test to July 31? Active jobs will stop. Completed results will stay in the archive.",
+                          " test to its initial history and layout? Active jobs will stop. Completed results will stay in the archive.",
                       )
                     )
                       act("reset");
@@ -685,8 +881,9 @@ export default function Reslotting({
               )}
             </div>
             <p>
-              January–July are real orders. Completed August and September test
-              orders are labelled as generated in the export.
+              Real orders through {previousDate(s.baseEnd)}. Only completed test
+              orders are included after that date. Each system has its own
+              history.
             </p>
           </>
         )}
@@ -718,8 +915,13 @@ export default function Reslotting({
                     <CirclePause size={18} /> Reslotting window reached
                   </h2>
                   <p>
-                    Simulation paused before {s.start}. Review suggestions or
-                    continue with layout v{s.version}.
+                    {s.afterMock
+                      ? "Review the updated history or skip this round. Any remaining CSV orders stay on hold."
+                      : "CSV simulation paused before " +
+                        (s.batch?.start ?? s.start) +
+                        ". Review suggestions or continue with layout v" +
+                        s.version +
+                        "."}
                   </p>
                 </div>
                 <div className="rs-row">
@@ -739,35 +941,6 @@ export default function Reslotting({
                   </button>
                 </div>
               </div>
-            ) : s.stage === "ready" ? (
-              <div className="rs-line">
-                <div>
-                  <h2>August & September 2023</h2>
-                  <p>
-                    Pause for a decision before each period. Monthly gives two
-                    reviews.
-                  </p>
-                </div>
-                <div className="rs-row">
-                  <select
-                    aria-label="Review frequency"
-                    value={frequency}
-                    onChange={(e) => setFrequency(e.target.value as Frequency)}
-                  >
-                    <option value="weekly">Weekly</option>
-                    <option value="monthly">Monthly</option>
-                    <option value="quarterly">Quarterly</option>
-                  </select>
-                  <button
-                    className="button primary"
-                    disabled={busy}
-                    onClick={() => act("start")}
-                  >
-                    <CalendarDays size={16} />
-                    Start test
-                  </button>
-                </div>
-              </div>
             ) : s.stage === "running" ? (
               <button
                 className="button primary"
@@ -777,19 +950,48 @@ export default function Reslotting({
                 Resume from period opening
               </button>
             ) : (
-              <h2>
-                {s.stage === "complete"
-                  ? "Two test months completed"
-                  : s.proposal?.manual
-                    ? "Manual review"
-                    : "Simulation paused for approval"}
-              </h2>
+              <div className="rs-line">
+                <div>
+                  <h2>
+                    {!s.proposal
+                      ? "Manual reslotting"
+                      : s.proposal.manual
+                        ? "Manual review"
+                        : "Simulation paused for approval"}
+                  </h2>
+                  <p>
+                    Latest history · {lookback(s.start, s.frequency)} through{" "}
+                    {previousDate(s.start)}
+                  </p>
+                </div>
+                <button
+                  className="button primary"
+                  disabled={busy}
+                  onClick={() => act("review")}
+                >
+                  {s.proposal
+                    ? "Regenerate suggestions"
+                    : "Generate suggestions"}
+                </button>
+              </div>
             )}
-            <p>
-              {system === "amr"
-                ? "Method 1A uses six robots, directed free-flow routes and simulated service. Traffic delays are excluded."
-                : "Fixed-position ASRS uses nine cranes, daily releases and finite reserve from real history."}
-            </p>
+            {s.stage === "ready" && (
+              <p>
+                Generate a preview from completed orders. Approval updates only
+                the layout and stock locations. No simulation starts.
+              </p>
+            )}
+            {s.stage === "running" && s.job && (
+              <button
+                className="button"
+                disabled={loading || s.queued?.includes("review")}
+                onClick={() => act("review")}
+              >
+                {s.queued?.includes("review")
+                  ? "Refresh queued at period close"
+                  : "Preview from completed history"}
+              </button>
+            )}
             <details>
               <summary>Planning settings</summary>
               <div className="rs-row">
@@ -818,27 +1020,8 @@ export default function Reslotting({
                 simulation. Regenerate suggestions after changing settings.
               </p>
             </details>
-            {s.stage !== "waiting" && (
-              <button
-                className="button"
-                disabled={
-                  loading ||
-                  (!!s.job && s.stage !== "running") ||
-                  (!s.job && s.stage === "running") ||
-                  s.queued?.includes("review")
-                }
-                onClick={() => act("review")}
-              >
-                {s.queued?.includes("review")
-                  ? "Refresh queued at period close"
-                  : s.stage === "running"
-                    ? "Preview from completed history"
-                    : s.proposal
-                      ? "Regenerate suggestions"
-                      : "Generate suggestions manually"}
-              </button>
-            )}
           </section>
+          <CsvTest key={s.attempt} s={s} act={act} busy={busy} />
           <ReviewMap
             key={s.attempt}
             system={system}
@@ -846,10 +1029,20 @@ export default function Reslotting({
             act={act}
             busy={busy}
           />
-          {s.periods.length > 0 && <h2>Completed periods</h2>}
-          {s.periods.map((p) => (
-            <Result key={p.id} period={p} s={s} act={act} />
-          ))}
+          {s.periods.length > 0 && (
+            <details
+              className="rs-results"
+              key={"results" + s.attempt}
+              open={s.periods.some((p) => p.attempt === s.attempt)}
+            >
+              <summary>
+                Simulation results and archive ({s.periods.length})
+              </summary>
+              {s.periods.map((p) => (
+                <Result key={p.id} period={p} s={s} act={act} />
+              ))}
+            </details>
+          )}
         </>
       )}
     </div>
@@ -858,7 +1051,10 @@ export default function Reslotting({
 
 export function WindowNotice({ open }: { open: (system: System) => void }) {
   const [windows, setWindows] = useState<
-    Pick<Report, "stage" | "attempt" | "revision" | "start" | "system">[]
+    Pick<
+      Report,
+      "stage" | "attempt" | "revision" | "start" | "system" | "afterMock"
+    >[]
   >([]);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -909,7 +1105,9 @@ export function WindowNotice({ open }: { open: (system: System) => void }) {
               <strong>
                 {w.system.toUpperCase()} reslotting{" "}
                 {w.stage === "waiting"
-                  ? "window reached before " + w.start
+                  ? w.afterMock
+                    ? "review due after " + previousDate(w.start)
+                    : "window reached before " + w.start
                   : "review awaiting a decision"}
               </strong>
               <div className="rs-row">
