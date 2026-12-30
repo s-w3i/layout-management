@@ -12,6 +12,8 @@ import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import {
   comparePerformance,
+  exchangeBudget,
+  relocationAllowance,
   nextDate,
   lookback,
   type Metrics,
@@ -36,6 +38,26 @@ import { allocate, history } from "../server/reslotting/planner.js";
 import { Reslotting } from "../server/reslotting/service.js";
 import { AsrsEngine } from "../server/asrs-engine.js";
 import { asrsSettings, type AsrsModel } from "../shared/asrs.js";
+
+test("Zero in either time field uses the pair limit and skips relocation costs", () => {
+  for (const [seconds, minutes] of [
+    [60, 0],
+    [0, 30],
+    [0, 0],
+  ]) {
+    const policy = { seconds, minutes, limit: 7 };
+    assert.deepEqual(exchangeBudget(policy), { seconds: 0, limit: 7 });
+    assert.equal(relocationAllowance(policy, 7), null);
+    assert.equal(relocationAllowance(policy, 0), 0);
+  }
+});
+
+test("Positive time settings use only whole pairs that fit the budget", () => {
+  const policy = { seconds: 45, minutes: 2, limit: 7 };
+  assert.deepEqual(exchangeBudget(policy), { seconds: 45, limit: 2 });
+  assert.equal(relocationAllowance(policy, 2), 90);
+  assert.equal(exchangeBudget({ ...policy, seconds: 121 }).limit, 0);
+});
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), "reslot-test-"));

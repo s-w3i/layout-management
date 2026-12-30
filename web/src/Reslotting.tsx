@@ -11,6 +11,8 @@ import { api } from "./api";
 import { MapCanvas } from "./MapCanvas";
 import {
   defaultPolicy,
+  exchangeBudget,
+  relocationAllowance,
   previousDate,
   lookback,
   type Report,
@@ -340,7 +342,7 @@ function ReviewMap({
 
 function PlanSummary({ proposal: p }: { proposal: Proposal }) {
   const gross = p.swaps.reduce((s, m) => s + m.gross, 0),
-    cost = p.policy.seconds * p.swaps.length;
+    cost = relocationAllowance(p.policy, p.swaps.length);
   return (
     <section className="rs-box">
       <div className="rs-line">
@@ -697,6 +699,7 @@ export default function Reslotting({
     [error, setError] = useState(""),
     [loading, setLoading] = useState(false);
   const [policy, setPolicy] = useState<Policy>(defaultPolicy);
+  const budget = exchangeBudget(policy);
   const s = report?.system === system ? report : undefined;
   useEffect(() => {
     let live = true,
@@ -997,16 +1000,17 @@ export default function Reslotting({
               <div className="rs-row">
                 {(
                   [
-                    ["seconds", "Estimated seconds per exchange (0 disables)"],
-                    ["minutes", "Budget in minutes"],
-                    ["limit", "Exchange limit when estimate is off"],
+                    ["seconds", "Estimated seconds per exchange", 3600],
+                    ["minutes", "Budget in minutes", 1440],
+                    ["limit", "Exchange limit (pairs)", 500],
                   ] as const
-                ).map(([k, label]) => (
+                ).map(([k, label, max]) => (
                   <label key={k}>
                     {label}
                     <input
                       type="number"
-                      min={k === "seconds" ? 0 : 1}
+                      min={k === "limit" ? 1 : 0}
+                      max={max}
                       value={policy[k]}
                       onChange={(e) =>
                         setPolicy({ ...policy, [k]: Number(e.target.value) })
@@ -1015,9 +1019,20 @@ export default function Reslotting({
                   </label>
                 ))}
               </div>
+              <p aria-live="polite">
+                <strong>
+                  {budget.seconds
+                    ? "Time budget active"
+                    : "Time estimate and budget off"}
+                  {" · "}Up to {count(budget.limit)} swap{" "}
+                  {budget.limit === 1 ? "pair" : "pairs"} (
+                  {count(2 * budget.limit)} positions)
+                </strong>
+              </p>
               <p>
-                These estimates guide selection. They add no time to the
-                simulation. Regenerate suggestions after changing settings.
+                Enter 0 in either time field to use only the exchange limit. Set
+                both time fields above 0 to use the time budget. Regenerate
+                suggestions after changing settings.
               </p>
             </details>
           </section>

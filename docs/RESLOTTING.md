@@ -19,6 +19,12 @@ Open [AMR](http://127.0.0.1:4328/?reslotting=amr) or [ASRS](http://127.0.0.1:432
 4. Compare **Current**, **Proposed** and **Changes**. Orange outlines identify changed racks. Search a SKU to see its positions or select an exchange to inspect both racks. Quantities are in EA.
 5. **Approve** applies the reviewed changes together, keeping the current quantity with each load. **Reject** keeps the current layout. Neither action on a manual proposal starts a simulation, processes CSV orders or advances the date. No spare slot or physical relocation simulation is needed.
 
+### Planning settings
+
+Set **Estimated seconds per exchange** or **Budget in minutes** to `0` to disable both time settings. The planner then uses **Exchange limit (pairs)**, with no relocation time deducted. A limit of 10 allows up to 10 pairs, or 20 positions. Only beneficial, compatible swaps are proposed.
+
+Set both time fields above zero to use the time budget again. The maximum number of pairs is the budget in seconds divided by seconds per exchange, rounded down. In this mode the exchange limit field is ignored. Generate or regenerate suggestions to apply the settings.
+
 ## Test with a CSV
 
 Click **Open CSV test** and select **Import test orders**. You can download a sample with valid dates, choose a generated example or supply your own UTF-8 CSV up to 64 MB. Include the following three columns.

@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { Row } from "../../shared/model.js";
 import {
   comparePerformance,
+  relocationAllowance,
   defaultPolicy,
   dayAfter,
   lookback,
@@ -67,7 +68,7 @@ function policy(value: Policy) {
     ![value.seconds, value.minutes, value.limit].every(Number.isSafeInteger) ||
     value.seconds < 0 ||
     value.seconds > 3600 ||
-    value.minutes < 1 ||
+    value.minutes < 0 ||
     value.minutes > 1440 ||
     value.limit < 1 ||
     value.limit > 500
@@ -439,11 +440,7 @@ export class Reslotting {
       },
       "Replaying previous layout for " + p.start,
       (run: Replay) => {
-        const allowance = p.changes
-          ? proposal?.policy.seconds
-            ? proposal.policy.seconds * p.changes
-            : null
-          : 0;
+        const allowance = relocationAllowance(proposal?.policy, p.changes);
         p.comparison = comparePerformance(run.metrics, p.metrics, allowance);
         this.db
           .prepare("UPDATE periods SET summary=? WHERE id=?")

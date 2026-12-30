@@ -1,4 +1,4 @@
-import { lookback, type Frequency } from "../../shared/reslotting.js";
+import { exchangeBudget, lookback, type Frequency } from "../../shared/reslotting.js";
 import { seenCsv, type Seen } from "./imports.js";
 import { randomUUID } from "node:crypto";
 import {
@@ -256,9 +256,7 @@ export function suggest(
       cost: travel.get(first)!,
     };
   };
-  const limit = policy.seconds
-    ? Math.floor((policy.minutes * 60) / policy.seconds)
-    : policy.limit;
+  const { limit, seconds } = exchangeBudget(policy);
   for (const bucket of buckets.values()) {
     // Keep same-SKU compartments on one AMR shelf together. Other shelves of that SKU
     // compete independently. A crane handles one tote at a time.
@@ -320,7 +318,7 @@ export function suggest(
             b.system === "amr"
               ? Math.min(current, gain(a.usual, other.usual))
               : current;
-          const net = gross - policy.seconds * a.ids.length;
+          const net = gross - seconds * a.ids.length;
           if (net <= 0) {
             skip(
               current > 0
@@ -362,7 +360,7 @@ export function suggest(
         : currentPeak;
       const value =
         (pair.net + currentPeak - nextPeak) /
-        (a.ids.length * (policy.seconds || 1));
+        (a.ids.length * (seconds || 1));
       if (value > score) {
         score = value;
         best = pair;
@@ -379,7 +377,7 @@ export function suggest(
         first,
         second,
         gross: gross / n,
-        net: policy.seconds ? net / n : null,
+        net: seconds ? net / n : null,
         firstVisits: visit(first).picks + visit(first).refills,
         secondVisits: visit(second).picks + visit(second).refills,
       });

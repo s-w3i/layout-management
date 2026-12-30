@@ -38,6 +38,18 @@ export type Swap = {
 };
 export type Policy = { seconds: number; minutes: number; limit: number };
 export const defaultPolicy: Policy = { seconds: 60, minutes: 30, limit: 30 };
+// Keep the entered values so users can switch back to timed planning.
+export function exchangeBudget({ seconds, minutes, limit }: Policy) {
+  if (seconds === 0 || minutes === 0) return { seconds: 0, limit };
+  return { seconds, limit: Math.floor((minutes * 60) / seconds) };
+}
+
+export function relocationAllowance(policy: Policy | undefined, pairs: number) {
+  if (pairs === 0) return 0;
+  const seconds = policy && exchangeBudget(policy).seconds;
+  return seconds ? seconds * pairs : null;
+}
+
 export type Proposal = {
   id: string;
   manual: boolean;
