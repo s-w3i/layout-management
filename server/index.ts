@@ -211,6 +211,12 @@ async function native(request: Row, job: Job): Promise<Row> {
     child.stdin.end(JSON.stringify(request));
   });
 }
+async function prepareAmr(workspaceId: string, sample: boolean) {
+  const workspace = await storage.call("getWorkspace", safeId(workspaceId));
+  const geometry = await native({ command: "geometry", project: workspace.project },
+    { id: randomUUID(), status: "running", progress: "AMR grid", created_at: new Date().toISOString() });
+  return { workspaceId, ...amr.prepare(workspace, geometry, sample) };
+}
 async function example(kind: string): Promise<Row> {
   if (!["amr", "asrs"].includes(kind)) throw new Error("Unknown example");
   const readCsv = async (name: string): Promise<Row[]> =>
@@ -282,12 +288,25 @@ const server = createServer(async (req, res) => {
     }
     if (url.pathname.startsWith("/api/amr/")) {
       const route = `${req.method} ${url.pathname}`;
-      if (route === "GET /api/amr/profile") send(res, 200, amr.profile);
+      if (route === "GET /api/amr/layout") {
+        const selection=await prepareAmr(url.searchParams.get("workspaceId")??"",false);
+        const {profile,model}=selection;
+        const {products,slots,...metadata}=model;
+        send(res,200,{profile,metadata,products});
+      }
+      else if (route === "GET /api/amr/profile") send(res, 200, amr.profile);
+      else if (route === "GET /api/amr/layouts") send(res,200,await storage.call("listAmrLayouts"));
+      else if (route === "POST /api/amr/command") send(res,200,await amr.command(await body(req,4096)));
       else if (route === "GET /api/amr/run") send(res, 200, await amr.status());
       else if (route === "POST /api/amr/run") {
-        const { seconds, agents } = await body(req, 4096);
+        const request = await body(req, 4096);
+        const { seconds, agents, workspaceId, sample } = request;
+        let selected;
+        if (workspaceId !== undefined) {
+          selected=await prepareAmr(workspaceId,sample===true);
+        }
         if (stopping) return send(res, 503, { error: "Server is shutting down" });
-        send(res, 202, amr.start(seconds, agents));
+        send(res, 202, amr.start(seconds, agents, selected, request));
       } else if (route === "POST /api/amr/run/stop") send(res, 200, amr.stop());
       else send(res, 404, { error: "Unknown AMR endpoint" });
       return;

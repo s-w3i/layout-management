@@ -1,8 +1,20 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { accessSync, closeSync, constants, mkdirSync, openSync, readFileSync } from "node:fs";
-import { open, readFile } from "node:fs/promises";
+import {
+  accessSync,
+  closeSync,
+  constants,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
+import { open, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { setTimeout as sleep } from "node:timers/promises";
+import { methodLayout } from "./amr-layout.js";
+import type { Row } from "../shared/model.js";
 import { resolve } from "node:path";
+import { amrTiming } from "../shared/amr.js";
 import type { AmrProfile, AmrStatus, AmrTelemetry } from "../shared/amr.js";
 
 type Run = {
@@ -53,39 +65,110 @@ export class AmrSimulation {
     this.profile = { layout, cell_pitch, starts };
   }
 
-  start(seconds: unknown, agents: unknown) {
+  prepare(workspace: Row, geometry: Row, sample: boolean) {
+    return methodLayout(
+      workspace,
+      geometry,
+      JSON.parse(readFileSync(this.profilePath, "utf8")),
+      sample,
+    );
+  }
+
+  start(
+    seconds: unknown,
+    agents: unknown,
+    selected?: { workspaceId: string } & ReturnType<typeof methodLayout>,
+    options: Row = {},
+  ) {
+    const timing = amrTiming(options);
+    if (!selected && timing.workerMode === "simulated")
+      throw new Error("Choose an AMR-326 workspace for simulated workers.");
+    const profile = selected?.profile ?? this.profile;
     if (typeof seconds !== "number" || !Number.isInteger(seconds) || seconds < 10 || seconds > 3600)
       throw new Error("Enter a duration from 10 to 3600 seconds.");
-    if (typeof agents !== "number" || !Number.isInteger(agents) || agents < 1 || agents > this.profile.starts.length)
-      throw new Error(`Enter a fleet size from 1 to ${this.profile.starts.length}.`);
+    if (
+      typeof agents !== "number" ||
+      !Number.isInteger(agents) ||
+      agents < 1 ||
+      agents > profile.starts.length
+    )
+      throw new Error(`Enter a fleet size from 1 to ${profile.starts.length}.`);
     if (this.run && ["starting", "running", "stopping"].includes(this.run.status.state))
       throw Object.assign(new Error("An AMR simulation is already active."), { status: 409 });
 
     const python = resolve(this.runtime, ".venv/bin/python");
     try {
-      for (const binary of [python, resolve(this.runtime, "server/build/ExecutionManager"),
-        resolve(this.runtime, ".deps/argos/usr/bin/argos3")])
+      for (const binary of [
+        python,
+        resolve(this.runtime, "server/build/ExecutionManager"),
+        resolve(this.runtime, ".deps/argos/usr/bin/argos3"),
+      ])
         accessSync(binary, constants.X_OK);
     } catch {
-      throw Object.assign(new Error("Build the workspace simulator with npm run setup:amr first."), { status: 503 });
+      throw Object.assign(new Error("Build the workspace simulator with npm run setup:amr first."), {
+        status: 503,
+      });
     }
 
     const id = randomUUID();
     const directory = resolve(this.outputRoot, id);
     mkdirSync(directory, { recursive: true });
     const output = resolve(directory, "results");
+    let profilePath = this.profilePath;
+    const extra: string[] = [];
+    if (selected) {
+      profilePath = resolve(directory, "profile.json");
+      const input = resolve(directory, "requirements.json");
+      const nativeProfile: Row = selected.nativeProfile;
+      writeFileSync(
+        profilePath,
+        JSON.stringify({
+          ...nativeProfile,
+          simulation: { ...nativeProfile.simulation, real_time_factor: timing.speed },
+        }),
+      );
+      writeFileSync(input, JSON.stringify({ ...selected.model, timing }));
+      extra.push("--method1a", input);
+    }
     const log = openSync(resolve(directory, "runner.log"), "w");
     let child: ChildProcess;
     try {
-      child = spawn(python, ["-E", "-s", "-m", "warehouse.run",
-        "--profile", this.profilePath, "--agents", String(agents), "--seconds", String(seconds),
-        "--timeout", String(Math.max(45, seconds * 3)), "--output", output,
-      ], { cwd: this.runtime, stdio: ["ignore", log, log] });
+      child = spawn(
+        python,
+        [
+          "-E",
+          "-s",
+          "-m",
+          "warehouse.run",
+          ...extra,
+          "--profile",
+          profilePath,
+          "--agents",
+          String(agents),
+          "--seconds",
+          String(seconds),
+          "--timeout",
+          String(Math.max(45, seconds * 3)),
+          "--output",
+          output,
+        ],
+        { cwd: this.runtime, stdio: ["ignore", log, log] },
+      );
     } finally {
       closeSync(log);
     }
-    const status: AmrStatus = { id, seconds, agents, state: "starting" };
-    child.once("error", (error) => { status.error = error.message; });
+    const status: AmrStatus = {
+      id,
+      seconds,
+      agents,
+      state: "starting",
+      profile,
+      workspaceId: selected?.workspaceId,
+      timing: selected ? timing : undefined,
+    };
+    child.once("error", (error) => {
+      status.error = error.message;
+    });
     const done = new Promise<void>((finished) => {
       child.once("close", (code) => {
         status.state = status.state === "stopping" ? "stopped" : code === 0 ? "completed" : "failed";
@@ -94,6 +177,40 @@ export class AmrSimulation {
     });
     this.run = { child, status, output, done };
     return { ...status };
+  }
+
+  async command(request: Row) {
+    const run = this.run;
+    if (
+      !run ||
+      !run.status.workspaceId ||
+      run.status.state !== "running" ||
+      request.runId !== run.status.id
+    )
+      throw Object.assign(new Error("This simulation is no longer active."), { status: 409 });
+    if (request.action === "confirm" && run.status.timing?.workerMode === "simulated")
+      throw Object.assign(new Error("Simulated workers complete visits automatically."), {
+        status: 409,
+      });
+    const name = randomUUID() + ".json";
+    const file = resolve(run.output, "inbox", name);
+    const ack = resolve(run.output, name);
+    await writeFile(file + ".tmp", JSON.stringify(request));
+    await rename(file + ".tmp", file);
+    for (let i = 0; i < 125; i++) {
+      await sleep(40);
+      const response = await json(ack);
+      if (response) {
+        await unlink(ack);
+        if (response.error) throw Object.assign(new Error(response.error), { status: 409 });
+        return response;
+      }
+      if (run.status.state !== "running") break;
+    }
+    await unlink(file).catch(() => {});
+    throw Object.assign(new Error("No acknowledgement. Check the current run before retrying."), {
+      status: 409,
+    });
   }
 
   stop() {
@@ -111,24 +228,36 @@ export class AmrSimulation {
   async status(): Promise<AmrStatus> {
     const run = this.run;
     if (!run) return { state: "idle" };
-    const [raw, progress, result] = await Promise.all([
+    const [raw, progress, result, work] = await Promise.all([
       tail(resolve(run.output, "telemetry.jsonl")),
       json(resolve(run.output, "progress.json")),
       json(resolve(run.output, "result.json")),
+      run.status.workspaceId ? json(resolve(run.output, "work.json")) : undefined,
     ]);
     let telemetry: AmrTelemetry | undefined;
     // The writer may still be appending the final line.
     const lastNewline = raw.lastIndexOf("\n");
     if (lastNewline > 0) {
       const start = raw.lastIndexOf("\n", lastNewline - 1) + 1;
-      try { telemetry = JSON.parse(raw.slice(start, lastNewline)); } catch {}
+      try {
+        telemetry = JSON.parse(raw.slice(start, lastNewline));
+      } catch {}
     }
-    if (telemetry && run.status.state === "starting") run.status.state = "running";
-    const status = { ...run.status, telemetry, simTime: result?.sim_time_observed ?? telemetry?.sim_time,
+    if (telemetry && (!run.status.workspaceId || work) && run.status.state === "starting")
+      run.status.state = "running";
+    const status = {
+      ...run.status,
+      work,
+      telemetry,
+      simTime: result?.sim_time_observed ?? telemetry?.sim_time,
+      achievedSpeed: result?.simulation_speedup,
       completedJobs: result?.completed_jobs ?? progress?.completed_jobs,
-      plannerCalls: result?.planner_calls ?? progress?.planner_calls };
+      plannerCalls: result?.planner_calls ?? progress?.planner_calls,
+    };
     if (status.state === "failed")
-      status.error ??= result?.error ?? "The simulator failed to start. See this run's runner.log in the AMR data directory.";
+      status.error ??=
+        result?.error ??
+        "The simulator failed to start. See this run's runner.log in the AMR data directory.";
     return status;
   }
 }

@@ -58,6 +58,9 @@ void CTrajectoryLoopFunctions::Init(TConfigurationNode &t_tree) {
         GetNodeAttribute(t_tree,"rack_size",warehouse_rack_size);
         GetNodeAttribute(t_tree,"rack_leg_width",warehouse_leg_width);
         GetNodeAttributeOrDefault(t_tree,"realtime",warehouse_realtime,true);
+        GetNodeAttributeOrDefault(t_tree,"real_time_factor",warehouse_rate,1.0);
+        if (!(warehouse_rate >= 1.0 && warehouse_rate <= 10.0))
+            THROW_ARGOSEXCEPTION("Invalid warehouse real-time factor");
         int step_port=0;
         GetNodeAttributeOrDefault(t_tree,"step_port",step_port,0);
         if(step_port) {
@@ -126,7 +129,7 @@ void CTrajectoryLoopFunctions::PreStep() {
     if (warehouse_mode) {
         if (warehouse_realtime) std::this_thread::sleep_until(warehouse_start +
             std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-                std::chrono::duration<double>(time_step_tick*warehouse_dt)));
+                std::chrono::duration<double>(time_step_tick*warehouse_dt / warehouse_rate)));
         return;
     }
     // Free simulation if necessary

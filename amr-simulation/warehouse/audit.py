@@ -58,6 +58,89 @@ def audit_workflow(events, errors):
     return completed, pickups
 
 
+def audit_inventory(output, events, homes, errors):
+    """Reconstruct the ledger from station tickets, independently of live dispatch."""
+    manifest = json.loads((output/'manifest.json').read_text())
+    final = json.loads((output/'workflow_final.json').read_text())
+    fixed = {value[0]: f'G{c//2}_{r//2}' for (r,c),value in homes.items()}
+    slots = {s['address']:s for s in manifest['slots']}
+    products = {p['sku']:p for p in manifest['products']}
+    units = {a:s['target'] for a,s in slots.items()}
+    on_rack = {sku:p['target'] for sku,p in products.items()}
+    # Keep archived runs with finite stock independently auditable.
+    unlimited = manifest.get('reserveMode')=='unlimited'
+    reserve = None if unlimited else on_rack.copy()
+    requests = visits = 0
+    timing = manifest.get('timing', {})
+    mode = timing.get('workerMode','manual')
+    active, tickets, used = set(), {}, set()
+    picked = refilled = 0
+    for event in events:
+        kind = event['event']
+        if kind=='receipt':
+            if unlimited:
+                errors.append({'type':'unexpected_receipt'})
+            else:
+                reserve[event['sku']] += event['quantity']
+        if kind=='processing_started':
+            ticket = event['ticket']
+            configured = timing['refillSeconds' if event['station']==5 else 'pickSeconds'] if mode=='simulated' else 0
+            if event['duration'] != configured:
+                errors.append({'type':'wrong_service_duration','ticket':ticket})
+            if ticket in tickets or ticket in used:
+                errors.append({'type':'duplicate_ticket','ticket':ticket})
+            tickets[ticket] = event
+        if kind!='processing_finished':
+            continue
+        ticket = event['ticket']
+        start = tickets.pop(ticket,None)
+        if not start or any(start[k]!=event[k] for k in ('robot','rack','lines','station')):
+            errors.append({'type':'invalid_confirmation','ticket':ticket})
+            continue
+        if event.get('worker', 'manual') != mode:
+            errors.append({'type':'wrong_worker_mode','ticket':ticket})
+        used.add(ticket)
+        if event['station']==5:visits+=1
+        for line in event['lines']:
+            a, qty = line['address'], line['quantity']
+            if a not in slots or slots[a]['rack']!=fixed[event['rack']] or qty<=0:
+                errors.append({'type':'wrong_slot_or_quantity','ticket':ticket})
+                continue
+            sku = slots[a]['sku']
+            if event['station']==5:
+                if sku not in active or qty!=slots[a]['target']-units[a] or 'order' in line:
+                    errors.append({'type':'unexpected_refill','ticket':ticket})
+                if not unlimited:reserve[sku] -= qty
+                refilled += qty
+                units[a] += qty
+                on_rack[sku] += qty
+                if on_rack[sku]==products[sku]['target']:
+                    active.discard(sku)
+            else:
+                if 'order' not in line or not 0<=event['station']<5:
+                    errors.append({'type':'invalid_pick','ticket':ticket})
+                units[a] -= qty
+                picked += qty
+                on_rack[sku] -= qty
+                if on_rack[sku]<products[sku]['minimum'] and sku not in active:
+                    requests += 1
+                    active.add(sku)
+            if (not unlimited and reserve[sku]<0) or not 0<=units[a]<=slots[a]['target']:
+                errors.append({'type':'invalid_balance','ticket':ticket})
+    if unlimited and (final.get('reserveMode')!='unlimited' or
+                      final.get('refillRequests')!=requests or final.get('refillVisits')!=visits):
+        errors.append({'type':'refill_counter_mismatch'})
+    if (reserve!=final.get('reserve') or active!=set(final['refills']) or
+            units!={a:s['units'] for a,s in final['slots'].items()}):
+        errors.append({'type':'stock_replay_mismatch'})
+    return dict(skus=len(products),slots=len(slots),confirmed_visits=len(used),
+                picked_units=picked,refilled_units=refilled,open_refills=len(active),
+                reserve_mode='unlimited' if unlimited else 'finite',
+                refill_requests=requests,restored_requests=requests-len(active),refill_visits=visits,
+                worker_mode=mode,processing=len(tickets) if mode=='simulated' else 0,
+                awaiting_confirmation=len(tickets) if mode=='manual' else 0)
+
+
 def audit(output):
     output=Path(output);profile=json.loads((output/'profile.json').read_text());cfg=profile['robot']
     run_result=json.loads((output/'result.json').read_text())
@@ -148,6 +231,9 @@ def audit(output):
         'limitations':['Geometry checked at each 50 Hz sample; not a formal continuous collision proof.',
                       ('DTE uses analytical motion and timed services; rigid-body contacts, tracking error and vertical jack dynamics are not modeled.' if dte else
                        'ARGoS models planar motion and timed pickup/lowering acknowledgments; vertical jack dynamics are not modeled.')]}
+    if profile.get('method1a'):
+        result['inventory']=audit_inventory(output,events,homes,errors)
+        result['passed']=not errors
     (output/'audit.json').write_text(json.dumps(result,indent=2));print(json.dumps(result,indent=2))
     return result
 

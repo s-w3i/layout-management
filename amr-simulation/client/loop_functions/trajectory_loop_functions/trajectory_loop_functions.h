@@ -56,6 +56,7 @@ private:
     bool warehouse_mode = false;
     bool warehouse_realtime = true;
     double warehouse_dt = 0.02;
+    double warehouse_rate = 1.0;
     double warehouse_length = 0.6, warehouse_width = 0.45, warehouse_rack_size = 0.7;
     double warehouse_leg_width = 0.025;
     std::chrono::steady_clock::time_point warehouse_start;

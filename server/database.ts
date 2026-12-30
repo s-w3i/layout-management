@@ -257,6 +257,13 @@ export class WarehouseDatabase {
     );
     return { id };
   }
+  listAmrLayouts() {
+    return this.all(`SELECT w.id, w.name FROM workspaces w JOIN runs r ON w.result_id=r.id
+      WHERE json_extract(w.state_json,'$.project.storage_layout.system_type')='AMR'
+      AND json_extract(r.result_json,'$.summary.rack_count')=326
+      AND json_extract(r.result_json,'$.summary.workstation_count')=6
+      ORDER BY w.updated_at DESC`);
+  }
   listWorkspaces() {
     return this.all(
       "SELECT id,name,revision,updated_at FROM workspaces ORDER BY updated_at DESC",

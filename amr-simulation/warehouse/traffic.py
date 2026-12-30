@@ -78,6 +78,7 @@ def corridor_rows(profile):
 
 
 def traffic_issues(profile):
+    if profile.get("method1a"):return fixed_station_issues(profile)
     layout=profile['layout'];h,w=len(layout),len(layout[0]);issues=[]
     stations=[(r,c) for r,row in enumerate(layout) for c,v in enumerate(row) if v=='g']
     racks=[(r,c) for r,row in enumerate(layout) for c,v in enumerate(row) if v=='x']
@@ -138,3 +139,21 @@ def alternating_lanes(profile):
         for c in range(w):
             if layout[r][c]=='.' and c not in columns:lanes[r][c]='>' if i%2==0 else '<'
     return [''.join(row) for row in lanes]
+
+
+def fixed_station_issues(profile):
+    """Check each direction independently on the imported workstation loops."""
+    layout = profile['layout']
+    free = {(r,c) for r,row in enumerate(layout) for c,v in enumerate(row) if v=='.'}
+    homes = {(r,c) for r,row in enumerate(layout) for c,v in enumerate(row) if v=='x'}
+    stations = [(s['row'],s['col']) for s in profile['stations']]
+    if len(homes)!=326 or len(set(stations))!=6 or any(layout[r][c]!='g' for r,c in stations):
+        raise ValueError('Invalid Method 1A rack or station map')
+    for station in stations:
+        for reverse in (False,True):
+            seen = reachable(profile,station,free|{station},reverse)
+            for home in homes:
+                if not any((n:=(home[0]+dr,home[1]+dc)) in seen and
+                           permits(profile,home,n) and permits(profile,n,home) for dr,dc in MOVES[1:]):
+                    raise ValueError(f'No loaded round trip between {station} and {home}')
+    return []

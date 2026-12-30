@@ -1,26 +1,195 @@
-.amr-panel { display: grid; gap: 1rem; }
-.amr-controls, .amr-metrics, .amr-map {
+.amr-panel {
+  display: grid;
+  gap: 1rem;
+}
+.amr-controls,
+.amr-metrics,
+.amr-map {
   margin: 0;
   padding: 1rem;
   background: #fff;
   border: 1px solid #dbe5ef;
   border-radius: 12px;
 }
-.amr-controls { display: flex; align-items: end; flex-wrap: wrap; gap: 1rem; }
-.amr-profile { display: grid; gap: .3rem; margin-right: auto; align-self: center; }
-.amr-profile span, .amr-metrics dt, .amr-map figcaption { color: #475569; font-size: .875rem; }
-.amr-controls label { display: grid; gap: .3rem; font-size: .875rem; font-weight: 600; }
-.amr-controls input { width: 7rem; }
-.amr-controls input, .amr-controls button { min-height: 44px; }
-.amr-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: .75rem; }
-.amr-metrics dd { margin: .3rem 0 0; font-weight: 650; font-variant-numeric: tabular-nums; }
-.amr-map svg { display: block; width: 100%; max-height: 66vh; background: #f8fafc; }
-.amr-map figcaption { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: .75rem; }
-.amr-map figcaption span { display: flex; gap: .35rem; align-items: center; }
-.amr-map i { width: .75rem; height: .75rem; border-radius: 2px; background: var(--amr-color); }
-.amr-map svg :is(.amr-rack, .amr-station, .amr-wall, .amr-robot, .amr-loaded) { fill: var(--amr-color); }
-.amr-rack { --amr-color: #94a3b8; }
-.amr-station { --amr-color: #0f766e; }
-.amr-wall { --amr-color: #334155; }
-.amr-robot { --amr-color: #1d4ed8; }
-.amr-loaded { --amr-color: #f59e0b; }
+.amr-controls {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+.amr-profile {
+  display: grid;
+  gap: 0.3rem;
+  margin-right: auto;
+  align-self: center;
+}
+.amr-profile span,
+.amr-metrics dt,
+.amr-map figcaption {
+  color: #475569;
+  font-size: 0.875rem;
+}
+.amr-controls label {
+  display: grid;
+  gap: 0.3rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+.amr-controls input {
+  width: 7rem;
+}
+.amr-controls input,
+.amr-controls button {
+  min-height: 44px;
+}
+.amr-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+  gap: 0.75rem;
+}
+.amr-metrics dd {
+  margin: 0.3rem 0 0;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.amr-map svg {
+  display: block;
+  width: 100%;
+  max-height: 66vh;
+  background: #f8fafc;
+}
+.amr-map figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-top: 0.75rem;
+}
+.amr-map figcaption span {
+  display: flex;
+  gap: 0.35rem;
+  align-items: center;
+}
+.amr-map i {
+  width: 0.75rem;
+  height: 0.75rem;
+  border-radius: 2px;
+  background: var(--amr-color);
+}
+.amr-map svg :is(.amr-rack, .amr-station, .amr-wall, .amr-robot, .amr-loaded) {
+  fill: var(--amr-color);
+}
+.amr-rack {
+  --amr-color: #94a3b8;
+}
+.amr-station {
+  --amr-color: #0f766e;
+}
+.amr-wall {
+  --amr-color: #334155;
+}
+.amr-robot {
+  --amr-color: #1d4ed8;
+}
+.amr-loaded {
+  --amr-color: #f59e0b;
+}
+.amr-controls select {
+  max-width: 100%;
+  width: min(375px, 70vw);
+  min-height: 42px;
+}
+.amr-controls .amr-sample {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+.amr-controls .amr-sample input {
+  width: 1rem;
+  min-height: 1rem;
+}
+.amr-hint {
+  color: #34516a;
+  font-size: 0.92rem;
+  line-height: 1.5;
+}
+.amr-work {
+  display: grid;
+  gap: 0.85rem;
+  color: #203b53;
+}
+.amr-bays {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 285px), 1fr));
+  gap: 0.65rem;
+}
+.amr-bays article,
+.amr-order,
+.amr-work details {
+  padding: 0.95rem;
+  border: 1px solid #dbe5ef;
+  background: #fff;
+  border-radius: 10px;
+  font-size: 0.9rem;
+}
+.amr-bays article {
+  display: grid;
+  gap: 0.55rem;
+  align-content: start;
+}
+.amr-bays .ready {
+  border-color: #0b8075;
+  background: #f2fffc;
+}
+.amr-work header,
+.amr-order {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+.amr-work span {
+  color: #506780;
+  font-size: 0.85rem;
+}
+.amr-work details {
+  line-height: 1.65;
+}
+.amr-work summary {
+  cursor: pointer;
+}
+.amr-order {
+  justify-content: start;
+  align-items: end;
+}
+.amr-order label,
+.amr-line {
+  display: grid;
+  gap: 0.22rem;
+}
+.amr-order input {
+  max-width: 150px;
+}
+.amr-line {
+  border-top: 1px solid #dde8ed;
+  padding-top: 0.5rem;
+  overflow-wrap: anywhere;
+}
+.amr-timing {
+  display: flex;
+  gap: 0.75rem;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  align-items: end;
+  padding-block: 0.75rem;
+  border-block: 1px solid #e2e8f0;
+}
+.amr-timing span {
+  color: #475569;
+  font-size: 0.875rem;
+  align-self: center;
+}
+.amr-controls .amr-timing select {
+  width: auto;
+  min-height: 44px;
+}

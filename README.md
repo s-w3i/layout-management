@@ -208,15 +208,69 @@ ARGoS beta59 package and supporting libraries. It builds the centralized
 DRAM planner, execution server and ARGoS plugins under `amr-simulation/`.
 The web application does not require a separate DRAM checkout or service.
 
-Start Layout Generator normally, then open **AMR simulation** in the sidebar.
-The bundled **Warehouse 53 · station bays** profile has 53 robot starts,
-396 rack homes and seven stations. Set the fleet size and run duration, then
-start the simulation. The map displays recorded ARGoS poses and rack pickups
-at 1× real time. The run continues if you leave the page. One run can be
-active per application server.
+Open [AMR simulation](http://127.0.0.1:4317/?amr) and select a saved
+326-rack AMR layout. WS1 through WS5 pick and WS6 replenishes. The
+Warehouse 53 benchmark remains available separately with seeded timed jobs.
+Both use centralized DRAM and ARGoS. One run can be active at a time.
+Leaving the page does not stop the clock.
 
-This profile uses seeded rack pickup, station service and return jobs. Published
-warehouse layouts and order history are not inputs to this first integration.
+### AMR worker mode and speed
+
+The 326-rack layout defaults to **Manual confirmation** at **1× real time**.
+For automatic processing, select **Simulated worker** before starting the run.
+Choose 1×, 2×, 5× or 10× and enter **Pick time (s)** and **Refill time (s)**.
+These times apply once per rack visit, including visits with multiple SKU lines.
+The defaults are 5 simulated seconds for picking and 10 for replenishment.
+Both accept values from 0.02 to 3600 seconds, including decimals.
+
+The timer starts when the robot stops at the station with its rack.
+At the end of the timer, the simulator updates stock and releases the rack
+for its next task. For example, a 10-second refill takes about two real
+seconds at 5×. The physics step stays at 0.02 simulated seconds. The achieved
+speed depends on machine load and appears after the run. Warehouse 53 stays
+at 1×.
+
+### Method 1A with worker confirmations
+
+1. Generate and save the layout after changing Stock requirements. Each
+   new run reads the saved per-SKU minimum and pack-rounded target and
+   the original fixed quantities on each slot. Unassigned SKUs are excluded.
+2. For a walkthrough leave the five example orders enabled. The WS5 order
+   reduces a single-location SKU to one unit below its own minimum. To
+   start empty, clear that option, then add orders by SKU and quantity.
+   Orders are simulated inputs. This mode does not replay historical orders.
+3. Wait for the AMR to arrive and stop. Check the SKU, shelf address and
+   quantity. Click **Confirm pick** after picking. A station holds its rack
+   until confirmed or the simulation ends. A pick updates only this run.
+4. When total stock on all assigned racks falls strictly below the SKU
+   minimum, one request stays open until the total reaches the saved target.
+   The robot can take the same rack directly to WS6. Check all listed lines
+   and click **Confirm replenishment** to restore the listed slots.
+   WS6 has unlimited simulated supply. Each fixed slot remains capped at
+   its saved target. Use **Check stock** for the current rack quantities.
+   The station panel counts refill requests separately from WS6 visits.
+   A single request can require multiple visits, and several SKUs can
+   share the same visit.
+5. One robot owns a rack through its visits and return. Normal picks precede
+   a refill; a refill takes priority at dispatch when open demand exceeds
+   stock or the request has waited 120 simulated seconds. No in-progress
+   service is interrupted. Multiple outstanding refill lines on the same
+   rack can share a visit. The original storage addresses never change.
+
+The local API lists layouts at `GET /api/amr/layouts`. Include `workspaceId`,
+`seconds`, `agents` (1–6) and optional `sample` in `POST /api/amr/run`.
+For automatic service, also send `"workerMode": "simulated"` with optional
+`speed`, `pickSeconds` and `refillSeconds`. Manual mode accepts only speed 1.
+Poll `GET /api/amr/run` for poses, robot phases, timing settings and either
+manual tickets or simulated completion times (`finishAt`). Send
+`runId` and `action` to `POST /api/amr/command`. Actions are `lookup` (sku),
+`order` (sku and integer quantity), and `confirm` (the unique
+ticket issued at arrival in manual mode). The AMR simulation rejects
+reserve receipts and stale tickets. The `work` object reports
+`reserveMode` as `unlimited`, the cumulative `refillRequests` count,
+the current `pendingRefills` count and completed `refillVisits`. Use
+`POST /api/amr/run/stop` to end the run early.
+
 Run artifacts are written to `.data/amr/<run-id>/results` (or under your configured
 `DATA_DIR`). To audit a completed run from the repository root:
 

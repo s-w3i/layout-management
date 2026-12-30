@@ -55,6 +55,7 @@ def configuration(profile, output, port, seconds, realtime, seed,step_port=0):
     loop=root.find('loop_functions')
     for key,value in {'warehouse_mode':'true','control_dt':dt,'robot_length':cfg['length'],'robot_width':cfg['width'],
         'rack_size':profile['rack']['length'],'rack_leg_width':leg,'realtime':str(realtime).lower(),'step_port':step_port,
+        'real_time_factor':profile.get('simulation',{}).get('real_time_factor',1) if profile.get('method1a') else 1,
         'telemetry_path':str(output/'telemetry.jsonl')}.items():loop.set(key,str(value))
     tree.write(output/'simulation.argos')
     (output/'map.json').write_text(json.dumps({'layout':layout,'n_col':len(layout[0]),'n_row':len(layout)}))
@@ -83,8 +84,15 @@ def run(args):
     profile=load_profile(args.profile);profile['starts']=profile['starts'][:args.agents]
     if len(profile['starts'])!=args.agents:raise ValueError('Not enough configured starts')
     ids=[s['id'] for s in profile['starts']]
-    manifest=job_manifest(profile,ids,args.seed,args.jobs_per_robot)
-    tasks=controlled_tasks(profile,manifest,'throughput',station_supply=args.station_supply,task_assignment=args.task_assignment)
+    if profile.get('method1a'):
+        from .method1a import Method1A
+        manifest=json.loads(Path(args.method1a).read_text())
+        manifest['reserveMode']='unlimited'
+        tasks=Method1A(profile,manifest,output)
+    else:
+        manifest=job_manifest(profile,ids,args.seed,args.jobs_per_robot)
+        tasks=controlled_tasks(profile,manifest,'throughput',station_supply=args.station_supply,task_assignment=args.task_assignment)
+    rate=tasks.speed if profile.get("method1a") else 1
     model=Planner(profile,args.seed,args.solver)
     (output/'profile.json').write_text(json.dumps(profile,indent=2))
     (output/'manifest.json').write_text(json.dumps(manifest,indent=2))
@@ -110,7 +118,9 @@ def run(args):
     server=client=rpc=None;pending={};controls={};plans=[];sequence=0;last_time=0;next_report=0
     queue_moves=queue_intakes=0;started=time.perf_counter()
     result={'success':False,'agents':args.agents,'seconds_requested':args.seconds,'planner':'DRAM',
-            'solver':args.solver,'realtime':True,'planner_sync_pauses':False,'simulation_mode':'realtime',
+            'solver':args.solver,'realtime':rate==1,'planner_sync_pauses':False,
+            'simulation_mode':'realtime' if rate==1 else 'accelerated','requested_speed':rate,
+            'worker_timing':manifest.get('timing'),
             'physics_dt':1/hz,'native_clock_tick_seconds':1/hz,
             'motion_model_status':'ARGoS dynamics2d reference',
             'host':{'platform':platform.platform(),'cpu_count':os.cpu_count(),'python':platform.python_version()}}
@@ -205,7 +215,7 @@ def run(args):
                     request=dict(boundary_id=instance['boundary_id'],plan=plan,permitted=[True]*len(ids))
                     rpc.call('warehouse_commit_plan',json.dumps(request))
                     record(metrics,now,plog)
-                else:time.sleep(1/hz)
+                else:time.sleep(1/(hz*rate))
             client.wait(timeout=5);server.wait(timeout=10)
             stats=json.loads((output/'lsmart_stats.json').read_text())
             if client.returncode or server.returncode or stats.get('success') is not True or stats.get('sim_ticks')!=round(args.seconds*hz):
@@ -273,6 +283,7 @@ def run(args):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--method1a')
     parser.add_argument('--profile',default=str(DEFAULT_PROFILE))
     parser.add_argument('--agents',type=int,default=53)
     parser.add_argument('--seconds',type=float,default=300)
