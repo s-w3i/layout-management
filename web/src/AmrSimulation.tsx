@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { amrRates, defaultService, type AmrProfile, type AmrStatus } from "../../shared/amr";
 import { api } from "./api";
+import { AmrUtilization } from "./Utilization";
 import { AmrWorkPanel, type Product } from "./AmrWork";
 import "./amr.css";
 
@@ -374,6 +375,9 @@ export default function AmrSimulation() {
           </div>
         )}
       </dl>
+      <AmrUtilization key={(selection ?? "") + status.id} workspaceId={selection ?? ""}
+        runId={matching ? status.id : undefined} status={matching ? status.state : "idle"}
+        onDeleteCurrent={(id) => setStatus((s) => s.id === id ? { state: "idle" } : s)}>
       {profile && (
         <figure className="amr-map">
           <svg
@@ -475,6 +479,7 @@ export default function AmrSimulation() {
           </figcaption>
         </figure>
       )}
+      </AmrUtilization>
       {matching && status.work && (
         <AmrWorkPanel key={status.id} status={status} products={products} refresh={refresh} />
       )}

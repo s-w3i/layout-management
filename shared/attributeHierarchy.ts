@@ -106,12 +106,16 @@ export function initialLevels(project: Row, fallback: Levels): Levels {
     : fallback;
 }
 
-export function withHierarchy(project: Row, levels: Levels): Row {
+export function withHierarchy(
+  project: Row,
+  levels: Levels,
+  positiveOnly?: boolean,
+): Row {
   const groups = levels.filter((keys) => keys.length);
   const numbers = new Map(
     groups.flatMap((keys, i) => keys.map((k) => [k, i + 1] as const)),
   );
-  return {
+  const next: Row = {
     ...project,
     attribute_hierarchy: groups,
     attribute_catalog: (project.attribute_catalog ?? []).map((d: Row) =>
@@ -124,6 +128,25 @@ export function withHierarchy(project: Row, levels: Levels): Row {
         : d,
     ),
   };
+  // Only an explicit choice in the hierarchy editor should migrate saved
+  // rules. Restoring a workspace or refreshing its catalog keeps them intact.
+  if (positiveOnly === undefined) return next;
+  if (!positiveOnly || groups.length < 2) {
+    delete next.positive_child_flags;
+    return next;
+  }
+  next.positive_child_flags = true;
+  const children = groups.slice(1).flat();
+  const locations: Record<string, Row> = { ...project.location_attributes };
+  for (const [path, attrs] of Object.entries(locations)) {
+    if (!children.some((key) => attrs[key] === false)) continue;
+    const keep = { ...attrs };
+    for (const key of children) if (keep[key] === false) delete keep[key];
+    if (Object.keys(keep).length || !path.includes("/")) locations[path] = keep;
+    else delete locations[path];
+  }
+  next.location_attributes = locations;
+  return next;
 }
 
 export function locationProfile(project: Row, path: string): Row {
@@ -134,6 +157,12 @@ export function locationProfile(project: Row, path: string): Row {
     Object.assign(values, project.location_attributes?.[prefix]);
   }
   return values;
+}
+
+// Use after inheritance, only for Boolean storage rules. Editors still need
+// to distinguish an editable blank from an explicitly inherited No.
+export function locationFlag(profile: Row, key: string): boolean {
+  return profile[key] ?? false;
 }
 
 export function hierarchyErrors(project: Row): string[] {
@@ -178,10 +207,11 @@ export function hierarchyErrors(project: Row): string[] {
         errors.push(`${path} needs ${gap} before a later level can be set.`);
         break;
       }
-      gap ||=
-        group.find(
-          (k) => !Object.hasOwn(parent, k) && !Object.hasOwn(local, k),
-        ) ?? "";
+      if (group === levels[0] || !project.positive_child_flags)
+        gap ||=
+          group.find(
+            (k) => !Object.hasOwn(parent, k) && !Object.hasOwn(local, k),
+          ) ?? "";
     }
   }
   return errors;
@@ -236,6 +266,7 @@ export function hierarchyPreview(
     attributes: Row,
     level: number,
     slot: number,
+    branchId: string,
   ) => void,
 ) {
   const groups = levels.filter((g) => g.length);
@@ -287,14 +318,13 @@ export function hierarchyPreview(
       "S" + String(s).padStart(2, "0"),
     ].join("/");
     const attrs = locationProfile(project, path);
-    visit?.(rack, path, attrs, l, s);
     let id = "";
     for (const group of groups) {
-      id += step(group, attrs);
-      if (id.includes("?")) break;
+      for (const key of group) id += locationFlag(attrs, key) ? "1" : "0";
       const b = tree.get(id);
       if (b) b.capacity++;
     }
+    visit?.(rack, path, attrs, l, s, id);
   };
   if (
     (tree.size || visit) &&

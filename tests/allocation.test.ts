@@ -11,7 +11,7 @@ import {
 import { discoverZoneAttributes } from "../shared/editor.js";
 import { gridPlan, planEdit } from "../shared/gridPlanning.js";
 import { allocationBlocker, suggestAllocation } from "../shared/allocation.js";
-import { native, project, physical } from "./fixtures.js";
+import { native, project, physical, sku } from "./fixtures.js";
 import { syncBuffers } from "../web/src/warehouse.js";
 
 const profiles = {
@@ -66,17 +66,17 @@ test("rack totals round each prefix once and allow siblings to share a parent", 
   assert.equal(ambient.minRacks, 2);
   assert.equal(ambient.capacity, 8);
   assert.deepEqual(ambient.ids, new Set(["G1_0", "G3_0"]));
-  assert.equal(result.coverage.find((b) => b.id === "00")!.capacity, 0);
+  assert.equal(result.coverage.find((b) => b.id === "00")!.capacity, 8);
   assert.equal(result.branches.length, 4);
-  assert.equal(result.shortages.length, 4);
+  assert.equal(result.shortages.length, 2);
   const changed = planEdit(p, ["Z1/A01"], { flammable: false }).project;
   const after = gridPlan(changed, g, attrs, demand);
   assert.deepEqual(after.rackLevels, result.rackLevels);
   assert.deepEqual(
     after.coverage.find((b) => b.id === "00")!.ids,
-    new Set(["G1_0"]),
+    new Set(["G1_0", "G3_0"]),
   );
-  assert.equal(after.coverage.find((b) => b.id === "00")!.capacity, 4);
+  assert.equal(after.coverage.find((b) => b.id === "00")!.capacity, 8);
   assert.equal(after.coverage.find((b) => b.id === "0")!.capacity, 8);
 });
 
@@ -123,6 +123,80 @@ test("allocation requires every Level 1 field on every zone and current stock", 
   assert.throws(() => suggestAllocation(p, plan(p), true), /Level 1.*Z1/);
 });
 
+test("enabling Yes-only clears old child No values without changing the input or physical limits", () => {
+  const p = sample();
+  p.location_attributes["Z1/A01"] = { flammable: false };
+  p.location_attributes["Z1/A01/B-G1_0"] = {
+    tablet: true,
+    oversize_capable: false,
+    max_item_weight: 5,
+  };
+  const next = withHierarchy(p, levels, true);
+  assert.equal(next.positive_child_flags, true);
+  assert.equal(p.location_attributes["Z1/A01"].flammable, false);
+  assert.equal(next.location_attributes["Z1/A01"], undefined);
+  assert.equal(next.location_attributes.Z1.chilled, false);
+  assert.equal(next.location_attributes.Z2.chilled, true);
+  assert.deepEqual(
+    next.location_attributes["Z1/A01/B-G1_0"],
+    p.location_attributes["Z1/A01/B-G1_0"],
+  );
+  assert.deepEqual(hierarchyErrors(next), []);
+  assert.deepEqual(
+    planEdit(next, ["Z1/A01/B-G1_0"], { flammable: true }).errors,
+    [],
+  );
+  assert.match(
+    hierarchyErrors(withHierarchy(next, levels, false))[0],
+    /flammable/,
+  );
+});
+
+test("Yes-only editing skips blank child levels and keeps explicit zone rules", () => {
+  const p = sample();
+  p.positive_child_flags = true;
+  const path = "Z1/A01/B-G1_0";
+  const edit = planEdit(p, [path], { tablet: true, flammable: false });
+  assert.deepEqual(edit.errors, []);
+  assert.deepEqual(edit.project.location_attributes[path], { tablet: true });
+  assert.equal(edit.project.location_attributes.Z1.chilled, false);
+  native({ command: "geometry", project: edit.project });
+  const child = path + "/L01/S01";
+  assert.match(
+    planEdit(edit.project, [child], { tablet: false }).errors[0],
+    /inherits tablet/,
+  );
+  const clear = planEdit(edit.project, [path], { tablet: false }, "review");
+  assert.deepEqual(clear.errors, []);
+  assert.equal(clear.project.location_attributes[path], undefined);
+  delete edit.project.location_attributes.Z1.chilled;
+  assert.match(hierarchyErrors(edit.project)[0], /needs chilled/);
+  assert.match(
+    native({ command: "geometry", project: edit.project }, true).error,
+    /needs chilled/,
+  );
+});
+
+test("Yes-only suggestions and native slotting agree on implicit No", () => {
+  const p = sample();
+  p.positive_child_flags = true;
+  const draft = suggestAllocation(p, plan(p), true, "minimum");
+  assert.deepEqual(hierarchyErrors(draft), []);
+  assert.deepEqual(plan(draft).shortages, []);
+  for (const values of Object.values<Row>(draft.location_attributes)) {
+    for (const key of ["flammable", "tablet"])
+      assert.notEqual(values[key], false);
+  }
+  const result = native({
+    project: draft,
+    sku_rows: stock.map(({ sku: id, required_slots: qty }) =>
+      sku(id, 1, qty, qty, profiles[id as keyof typeof profiles]),
+    ),
+  });
+  assert.equal(result.validation.passed, true);
+  assert.equal(result.summary.assigned_count, 12);
+});
+
 test("a draft can split a boundary, count exact slots and keep its input intact", () => {
   const p = sample(),
     original = structuredClone(p),
@@ -136,7 +210,7 @@ test("a draft can split a boundary, count exact slots and keep its input intact"
   assert.deepEqual(after.shortages, []);
   assert.deepEqual(
     after.branches.map((b) => b.capacity),
-    [5, 3, 4],
+    [5, 3, 8],
   );
   assert.deepEqual(hierarchyErrors(draft), []);
   assert.deepEqual(suggestAllocation(draft, after), draft);
@@ -196,7 +270,7 @@ test("sparse ASRS buffers and grouped child fields use only real slots", () => {
   assert.deepEqual(check.incomplete, new Set(["G4_0"]));
   assert.equal(
     check.branches.reduce((s, b) => s + b.capacity, 0),
-    3,
+    4,
   );
   assert.deepEqual(check.shortages, []);
   for (const id of check.assigned)

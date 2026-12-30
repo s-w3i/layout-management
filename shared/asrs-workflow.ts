@@ -5,6 +5,8 @@ export type StationCommand =
   | "verify-stock"
   | "confirm-pick"
   | "confirm-refill"
+  | "confirm-empty"
+  | "confirm-replacement"
   | "report-exception"
   | "resolve-exception";
 export interface CommandIdentity {
@@ -17,6 +19,7 @@ export interface TaskIdentity extends CommandIdentity {
   sku: string;
   expected_task_revision: number;
   expected_tote_revision: number;
+  slot_id?: string;
 }
 export interface PickLine {
   source_row: number;
@@ -24,6 +27,16 @@ export interface PickLine {
 }
 export type TaskCommand = TaskIdentity &
   (
+    | { command: "confirm-empty"; observed_quantity: string }
+    | {
+        command: "confirm-replacement";
+        lot: string;
+        gross_weight_kg: number;
+        previous_tote_id: string;
+        source_position_id: string;
+        expected_source_revision: number;
+        added_quantity: string;
+      }
     | { command: "confirm-movement"; step: MovementStep }
     | { command: "verify-stock"; observed_quantity: string }
     | { command: "confirm-pick"; lines: PickLine[]; remaining_quantity: string }
@@ -45,6 +58,7 @@ export interface ReceiptCommand extends CommandIdentity {
   sku: string;
   quantity: string;
   source_reference: string;
+  lot?: string;
   source_position_id?: string;
   expected_source_revision: number;
   kind?: "receipt" | "return";
@@ -52,6 +66,7 @@ export interface ReceiptCommand extends CommandIdentity {
   verified?: boolean;
 }
 export interface WorkflowOptions {
+  initial_last_row?: number;
   run_id: string;
   execution_mode: ExecutionMode;
   supply_stock: Record<string, number>;
@@ -64,6 +79,14 @@ export interface DeviceAction {
   body: TaskCommand | ReceiptCommand;
 }
 export interface StationTask {
+  tote_revision?: number;
+  lot?: string;
+  load_id?: string;
+  previous_tote_id?: string;
+  slot_id?: string;
+  zone_id?: string;
+  mode?: string;
+  location_rule?: string;
   id: string;
   cycle_id: string;
   station_id: string;

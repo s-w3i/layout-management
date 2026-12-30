@@ -573,6 +573,57 @@ test("workspace migration preserves normalized planning rows, revision guards an
   db.saveWorkspace(id, { ...state, name: "Renamed", _save_revision: 2 });
   assert.equal(db.getWorkspace(id).name, "Renamed");
 });
+test("Generating and publishing a warehouse ignore replenishment settings, including legacy projects", (t) => {
+  const { db, id, p, result, state, post } = fixture(t);
+  const legacy = {
+    ...p,
+    replenishment_zones: { Z1: { mode: "manual", rule: "dynamic" } },
+    replenishment_strategy: "fixed",
+    zone_modes: { Z2: "manual" },
+  };
+  const regenerated = native({ project: legacy, sku_rows: state.stock });
+  assert.deepEqual(regenerated.project, p);
+  assert.deepEqual(regenerated.assignments, result.assignments);
+  const geometry = native({ command: "geometry", project: legacy });
+  assert.deepEqual(geometry.project, p);
+  const before = db.warehouse(id).version_hash;
+  post({
+    kind: "receipt",
+    sku: "001",
+    location_id: "RECEIVING",
+    quantity: "3",
+  });
+  db.saveWorkspace(id, {
+    ...state,
+    project: legacy,
+    result: { ...result, project: legacy },
+    _save_revision: 2,
+  });
+  assert.deepEqual(db.getWorkspace(id).project, p);
+  assert.deepEqual(db.getWorkspace(id).result, result);
+  // Recreate an older registration that included zone rules in its checksum.
+  db.db
+    .prepare("UPDATE warehouses SET project_json=?,version_hash=? WHERE id=?")
+    .run(
+      JSON.stringify(legacy),
+      createHash("sha256").update(canonicalJson(legacy)).digest("hex"),
+      id,
+    );
+  db.publish(id, {
+    name: "Warehouse",
+    expected_revision: 2,
+    validation: result.validation,
+  });
+  const release = db.published(id);
+  assert.deepEqual(release.warehouse.project, p);
+  assert.deepEqual(release.slotting.project, p);
+  assert.equal(release.warehouse.version_hash, before);
+  assert.equal(
+    db.syncWarehouse(id, legacy, geometry, "Warehouse").version_hash,
+    before,
+  );
+  assert.equal(db.listInventory(id)[0].quantity, 3);
+});
 test("published releases pin consistent versions, retain inventory snapshots and reject stale inputs", (t) => {
   const { db, id, state, post } = fixture(t);
   post({
@@ -909,11 +960,11 @@ test("storage checks inherit zone restrictions and sparse ASRS buffers define va
   }
 });
 
-test("inventory enforces custom confirmed levels and explicit negative values", (t) => {
+test("inventory checks SKU flags against confirmed levels with unset storage defaulting to No", (t) => {
   const { db, id, p, post } = fixture(t);
   p.attribute_catalog.push({ key: "custom", value_type: "boolean" });
   p.attribute_hierarchy = [["chilled"], ["custom"]];
-  p.location_attributes["Z1/A01"] = { custom: false };
+  p.location_attributes["Z1/A01"] = {};
   db.syncWarehouse(
     id,
     p,
@@ -943,6 +994,7 @@ test("inventory enforces custom confirmed levels and explicit negative values", 
   update(false);
   receive();
   assert.equal(db.listInventory(id).length, 1);
+  assert.equal(db.listInventory(id)[0].physical_check, "ITEM_CHECKED");
   p.location_attributes["Z1/A01"].chilled = true;
   assert.throws(
     () => db.syncWarehouse(id, p, {}, "Conflict"),

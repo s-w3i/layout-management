@@ -188,6 +188,12 @@ struct Engine {
           c.dynamic =
               g.amr ? c.unit + "/L" + padded(l) + "/S" + padded(s) : c.unit;
           c.attrs = effective(c.address, g.local);
+          // Resolve inheritance first. Default only storage flags, keeping
+          // the editable grid and missing SKU data unchanged.
+          for (const auto &group : g.hierarchy)
+            for (const auto &key : group)
+              if (!c.attrs.contains(key))
+                c.attrs[key] = false;
           c.classification = classification(c.attrs, true);
           lookup[{ri, l, s}] = int(cells.size());
           cells.push_back(c);

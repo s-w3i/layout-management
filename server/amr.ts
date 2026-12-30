@@ -9,11 +9,13 @@ import {
   readFileSync,
   writeFileSync,
 } from "node:fs";
-import { open, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { open, readFile, readdir, rename, rm, unlink, writeFile } from "node:fs/promises";
+import { finishedRunStates } from "../shared/simulation.js";
 import { setTimeout as sleep } from "node:timers/promises";
 import { methodLayout } from "./amr-layout.js";
 import type { Row } from "../shared/model.js";
 import { resolve } from "node:path";
+import { accumulate, type Utilization } from "../shared/utilization.js";
 import { amrTiming } from "../shared/amr.js";
 import type { AmrProfile, AmrStatus, AmrTelemetry } from "../shared/amr.js";
 
@@ -114,6 +116,8 @@ export class AmrSimulation {
     const directory = resolve(this.outputRoot, id);
     mkdirSync(directory, { recursive: true });
     const output = resolve(directory, "results");
+    const meta = { id, workspaceId: selected?.workspaceId, name: selected?.model.name ?? "Reference map",
+      created: new Date().toISOString() };
     let profilePath = this.profilePath;
     const extra: string[] = [];
     if (selected) {
@@ -170,13 +174,71 @@ export class AmrSimulation {
       status.error = error.message;
     });
     const done = new Promise<void>((finished) => {
-      child.once("close", (code) => {
-        status.state = status.state === "stopping" ? "stopped" : code === 0 ? "completed" : "failed";
+      child.once("close", async (code) => {
+        const final = status.state === "stopping" ? "stopped" : code === 0 ? "completed" : "failed";
+        try {
+          const data = await this.utilization(id);
+          if (data?.summary) {
+            const file = resolve(directory, "summary.json");
+            await writeFile(file + ".tmp", JSON.stringify({ ...meta, state: final, summary: data.summary }));
+            await rename(file + ".tmp", file);
+          }
+          status.state = final;
+        } catch (error) {
+          status.state = "failed";
+          status.error = "Unable to save utilization results. " + (error as Error).message;
+        }
         finished();
       });
     });
     this.run = { child, status, output, done };
     return { ...status };
+  }
+
+  async utilization(id: string, after = 0): Promise<Utilization | null> {
+    if (!Number.isFinite(after) || after < 0) throw new Error("Invalid utilization cursor");
+    const directory = resolve(this.outputRoot, id);
+    const data: Utilization = await json(resolve(directory, "results/utilization.json"));
+    if (!data) return null;
+    const saved = await json(resolve(directory, "summary.json"));
+    // The AMR runner caps runs at 3,600 s (60 samples). During live reads
+    // use the exact same reducer as the ASRS worker and both CSV exports.
+    if (saved?.summary.count === data.samples.length) data.summary = saved.summary;
+    else for (const sample of data.samples)
+      data.summary = accumulate(data.resources, sample, data.summary);
+    data.samples = data.samples.filter(s => s.at > after);
+    return data;
+  }
+
+  async utilizationRuns(workspaceId: string) {
+    const dirs = await readdir(this.outputRoot).catch((error) => {
+      if (error.code === "ENOENT") return [] as string[];
+      throw error;
+    });
+    const runs = [];
+    for (const id of dirs) {
+      if (!/^[a-f0-9-]{36}$/.test(id)) continue;
+      const saved = await json(resolve(this.outputRoot, id, "summary.json"));
+      if (saved && (saved.workspaceId ?? "") === workspaceId)
+        runs.push({ id, created: saved.created, duration: saved.summary.at, state: saved.state });
+    }
+    return runs.sort((a,b) => b.created.localeCompare(a.created));
+  }
+
+  async deleteRun(id: string) {
+    if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id))
+      throw new Error("Invalid AMR run ID.");
+    const directory = resolve(this.outputRoot, id);
+    const current = this.run?.status.id === id ? this.run.status : undefined;
+    // A just-finished run can have no summary if it stopped before the first sample.
+    const run = current ?? await json(resolve(directory, "summary.json"));
+    if (run?.id !== id)
+      throw Object.assign(new Error("Simulation run not found"), { status: 404 });
+    if (!finishedRunStates.has(run.state))
+      throw Object.assign(new Error("Only finished simulations can be deleted."), { status: 409 });
+    await rm(directory, { recursive: true });
+    if (this.run?.status.id === id) this.run = undefined;
+    return { id, deleted: true };
   }
 
   async command(request: Row) {

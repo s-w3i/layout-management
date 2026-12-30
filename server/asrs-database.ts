@@ -1,3 +1,8 @@
+import { finishedRunStates } from "../shared/simulation.js";
+import {
+  WorkflowConflict,
+  type DeviceAction,
+} from "../shared/asrs-workflow.js";
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -5,9 +10,22 @@ import { randomUUID } from "node:crypto";
 import type { Row } from "../shared/model.js";
 import type { AsrsModel, SimulationOrder } from "../shared/asrs.js";
 import type { SimulationSink } from "./asrs-engine.js";
+import type { MeterState } from "./asrs-utilization.js";
+import { accumulate, type Utilization } from "../shared/utilization.js";
 import { createTaskId } from "../shared/tasks.js";
 
+export const reviewId = (run: string, row: number) => `MR-${run}-${row}`;
+const identityFields = [
+  "lot",
+  "tote_id",
+  "previous_tote_id",
+  "slot_id",
+  "zone_id",
+  "mode",
+  "location_rule",
+];
 const eventFields = [
+  ...identityFields,
   "sequence",
   "sim_seconds",
   "simulation_time_local",
@@ -41,6 +59,7 @@ const eventFields = [
   "instruction_json",
 ];
 const eventDefaults: Record<string, string | number> = {
+  ...Object.fromEntries(identityFields.map((k) => [k, ""])),
   actor: "",
   request_id: "",
   wall_time_utc: "",
@@ -51,22 +70,34 @@ const eventDefaults: Record<string, string | number> = {
 };
 const skuMovementKinds: Record<string, string[]> = {
   consume: ["ORDER_OUT"],
-  replenish: ["REPLENISH_IN", "RETURN_PUTAWAY", "REFILL_CONFIRMED"],
+  replenish: [
+    "REPLENISH_IN",
+    "RETURN_PUTAWAY",
+    "REFILL_CONFIRMED",
+    "REPLACEMENT_PACKED",
+  ],
   return: ["RETURN_IN"],
 };
 
 export class AsrsDatabase {
   readonly db: DatabaseSync;
   private runtimeToken = "";
+  private batchedTasks?: Map<string, () => void>;
+  // The sole simulation worker serves frequent status polls. Avoid scanning
+  // the whole review queue again while only equipment state is changing.
+  private readonly reviewCounts = new Map<
+    string,
+    { total: number; open: number }
+  >();
   constructor(path: string) {
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
     this.db.exec(
-      "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=10000;",
+      "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=10000; PRAGMA cache_size=-65536;",
     );
     const version = (this.db.prepare("PRAGMA user_version").get() as Row)
       .user_version;
-    if (version > 2)
+    if (version > 6)
       throw new Error("Simulation database is newer than this application");
     if (!version)
       this.db.exec(`
@@ -110,6 +141,73 @@ export class AsrsDatabase {
         PRAGMA user_version=2;
       `);
       });
+    if (version < 3)
+      this.transaction(() => {
+        for (const table of ["events", "loads"])
+          for (const column of identityFields)
+            if (
+              !this.db
+                .prepare("SELECT 1 FROM pragma_table_info(?) WHERE name=?")
+                .get(table, column)
+            )
+              this.db.exec(
+                `ALTER TABLE ${table} ADD COLUMN ${column} TEXT NOT NULL DEFAULT ''`,
+              );
+        this.db.exec(
+          "CREATE INDEX pending_actions ON device_actions(run_id,status); PRAGMA user_version=3;",
+        );
+      });
+    if (version < 4)
+      this.transaction(() =>
+        this.db.exec(`
+      CREATE TABLE IF NOT EXISTS manual_reviews(
+        run_id INTEGER NOT NULL, source_row INTEGER NOT NULL, event_sequence INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','handed_off')),
+        handed_off_by TEXT, handed_off_at TEXT, note TEXT,
+        PRIMARY KEY(run_id,source_row),
+        FOREIGN KEY(run_id,source_row) REFERENCES orders(run_id,source_row),
+        FOREIGN KEY(run_id,event_sequence) REFERENCES events(run_id,sequence)
+      );
+      CREATE INDEX IF NOT EXISTS review_by_status ON manual_reviews(run_id,status,source_row);
+      PRAGMA user_version=4;
+    `),
+      );
+    if (version < 5)
+      this.transaction(() => this.db.exec(`
+        CREATE TABLE IF NOT EXISTS utilization_state(
+          run_id INTEGER PRIMARY KEY REFERENCES runs(pk), state_json TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS utilization_samples(
+          run_id INTEGER NOT NULL REFERENCES runs(pk), at REAL NOT NULL, used_json TEXT NOT NULL,
+          PRIMARY KEY(run_id,at));
+        PRAGMA user_version=5;
+      `));
+    // A run owns its entire ledger. Keep individual entries immutable while
+    // the parent exists and remove all dependents in the same DELETE statement.
+    if (version < 6)
+      this.transaction(() => this.db.exec(`
+        DROP TRIGGER immutable_event_delete;
+        CREATE TRIGGER immutable_event_delete BEFORE DELETE ON events
+          WHEN EXISTS (SELECT 1 FROM runs WHERE pk=OLD.run_id)
+          BEGIN SELECT RAISE(ABORT,'Simulation stock events are immutable'); END;
+        DROP TRIGGER immutable_confirmation_delete;
+        CREATE TRIGGER immutable_confirmation_delete BEFORE DELETE ON confirmations
+          WHEN EXISTS (SELECT 1 FROM runs WHERE pk=OLD.run_id)
+          BEGIN SELECT RAISE(ABORT,'Confirmations are immutable'); END;
+        CREATE TRIGGER IF NOT EXISTS delete_run_history AFTER DELETE ON runs BEGIN
+          DELETE FROM manual_reviews WHERE run_id=OLD.pk;
+          DELETE FROM confirmations WHERE run_id=OLD.pk;
+          DELETE FROM device_actions WHERE run_id=OLD.pk;
+          DELETE FROM station_tasks WHERE run_id=OLD.pk;
+          DELETE FROM cycles WHERE run_id=OLD.pk;
+          DELETE FROM events WHERE run_id=OLD.pk;
+          DELETE FROM receiving WHERE run_id=OLD.pk;
+          DELETE FROM loads WHERE run_id=OLD.pk;
+          DELETE FROM orders WHERE run_id=OLD.pk;
+          DELETE FROM utilization_samples WHERE run_id=OLD.pk;
+          DELETE FROM utilization_state WHERE run_id=OLD.pk;
+        END;
+        PRAGMA user_version=6;
+      `));
     this.db.exec(
       "CREATE TABLE IF NOT EXISTS runtime_owner(singleton INTEGER PRIMARY KEY CHECK(singleton=1),pid INTEGER NOT NULL,identity TEXT NOT NULL,token TEXT NOT NULL)",
     );
@@ -161,15 +259,22 @@ export class AsrsDatabase {
         .run(this.runtimeToken);
     this.runtimeToken = "";
   }
-  transaction<T>(operation: () => T): T {
+  transaction<T>(operation: () => T, batchTasks = false): T {
     this.db.exec("BEGIN IMMEDIATE");
     try {
+      // The tasks table stores the latest state. During fast replay only
+      // write its final version per batch, retaining every event and command.
+      if (batchTasks) this.batchedTasks = new Map();
       const value = operation();
+      this.batchedTasks?.forEach((save) => save());
       this.db.exec("COMMIT");
       return value;
     } catch (error) {
       this.db.exec("ROLLBACK");
+      this.reviewCounts.clear();
       throw error;
+    } finally {
+      this.batchedTasks = undefined;
     }
   }
   recover() {
@@ -226,14 +331,26 @@ export class AsrsDatabase {
   }
   run(id: string): Row {
     const r = this.required(id);
+    if (!this.reviewCounts.has(id)) {
+      const counts = this.db
+        .prepare(
+          "SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE status='open') AS open FROM manual_reviews WHERE run_id=?",
+        )
+        .get(this.key(id)) as { total: number; open: number };
+      this.reviewCounts.set(id, counts);
+    }
+    const config = JSON.parse(r.config_json);
+    const state = r.summary_json ? JSON.parse(r.summary_json) : null;
+    if (state && config.settings) state.requested_speed = config.settings.speed;
     return {
       id,
       created_at: r.created_at,
       updated_at: r.updated_at,
       status: r.status,
       progress: r.progress,
-      config: JSON.parse(r.config_json),
-      state: r.summary_json ? JSON.parse(r.summary_json) : null,
+      manual_review: { ...this.reviewCounts.get(id) },
+      config,
+      state,
     };
   }
   list() {
@@ -251,7 +368,45 @@ export class AsrsDatabase {
       };
     });
   }
-  status(id: string, status: string, progress: string) {
+  deleteRun(id: string) {
+    this.transaction(() => {
+      if (!finishedRunStates.has(this.required(id).status))
+        throw Object.assign(new Error("Only finished simulations can be deleted."), { status: 409 });
+      this.db.prepare("DELETE FROM runs WHERE id=?").run(id);
+    });
+    this.reviewCounts.delete(id);
+    return { id, deleted: true };
+  }
+  private meter(key: number): MeterState | undefined {
+    const row = this.db.prepare("SELECT state_json FROM utilization_state WHERE run_id=?").get(key);
+    if (row) return JSON.parse(String(row.state_json));
+  }
+  private saveMeter(key: number, state: MeterState) {
+    this.db.prepare("INSERT OR REPLACE INTO utilization_state VALUES(?,?)").run(key, JSON.stringify(state));
+  }
+  utilization(id: string, after = 0): Utilization | null {
+    if (!Number.isFinite(after) || after < 0) throw new Error("Invalid utilization cursor");
+    const key = this.key(id);
+    const state = this.meter(key);
+    if (!state) return null;
+    const samples = this.db.prepare(
+      "SELECT at,used_json FROM utilization_samples WHERE run_id=? AND at>? ORDER BY at LIMIT 2048"
+    ).all(key, after).map(row => ({ at: Number(row.at), used: JSON.parse(String(row.used_json)) }));
+    return { resources: state.resources, summary: state.summary, samples };
+  }
+  status(id: string, status: string, progress: string): void {
+    if (finishedRunStates.has(status)) {
+      if (!this.db.isTransaction)
+        return this.transaction(() => this.status(id, status, progress));
+      const key = this.key(id);
+      const state = this.meter(key);
+      if (state && state.pending.at > (state.summary?.at ?? state.resources.start)) {
+        state.summary = accumulate(state.resources, state.pending, state.summary);
+        this.db.prepare("INSERT INTO utilization_samples VALUES(?,?,?)")
+          .run(key, state.pending.at, JSON.stringify(state.pending.used));
+        this.saveMeter(key, state);
+      }
+    }
     this.db
       .prepare("UPDATE runs SET status=?,progress=?,updated_at=? WHERE id=?")
       .run(status, progress, new Date().toISOString(), id);
@@ -262,31 +417,46 @@ export class AsrsDatabase {
       .run(JSON.stringify(config), id);
   }
   appendOrders(id: string, rows: SimulationOrder[]) {
+    this.transaction(() => this.insertOrders(id, rows));
+  }
+  lastRow(id: string): number {
+    return (
+      this.db
+        .prepare(
+          "SELECT COALESCE(MAX(source_row),0) AS n FROM orders WHERE run_id=?",
+        )
+        .get(this.key(id)) as Row
+    ).n;
+  }
+  insertOrders(id: string, rows: SimulationOrder[]) {
     const key = this.key(id);
     const insert = this.db.prepare(
       "INSERT INTO orders(run_id,source_row,date,sku,store,quantity_micro,source_time,uom,order_reference) VALUES(?,?,?,?,?,?,?,?,?)",
     );
-    this.transaction(() => {
-      for (const r of rows)
-        insert.run(
-          key,
-          r.source_row,
-          r.date,
-          r.sku,
-          r.store,
-          r.quantity_micro,
-          r.source_time,
-          r.uom,
-          r.order_reference,
-        );
-    });
+    for (const r of rows)
+      insert.run(
+        key,
+        r.source_row,
+        r.date,
+        r.sku,
+        r.store,
+        r.quantity_micro,
+        r.source_time,
+        r.uom,
+        r.order_reference,
+      );
   }
-  orders(id: string, date: string): SimulationOrder[] {
+  orders(
+    id: string,
+    date: string,
+    first = 0,
+    last = Number.MAX_SAFE_INTEGER,
+  ): SimulationOrder[] {
     return this.db
       .prepare(
-        "SELECT source_row,date,sku,store,quantity_micro,source_time,uom,order_reference FROM orders WHERE run_id=? AND date=? ORDER BY store,sku,source_row",
+        "SELECT source_row,date,sku,store,quantity_micro,source_time,uom,order_reference FROM orders WHERE run_id=? AND date=? AND source_row BETWEEN ? AND ? ORDER BY store,sku,source_row",
       )
-      .all(this.key(id), date) as unknown as SimulationOrder[];
+      .all(this.key(id), date, first, last) as unknown as SimulationOrder[];
   }
   init(id: string, release: Row, model: AsrsModel) {
     const key = this.key(id);
@@ -308,23 +478,26 @@ export class AsrsDatabase {
         l.address,
       );
   }
-  save(id: string, checkpoint: Row, summary: Row) {
+  save(id: string, checkpoint: Row, summary: Row, config?: Row) {
+    if (checkpoint.utilization) this.saveMeter(this.key(id), checkpoint.utilization);
     if (checkpoint.version === 3) {
       const key = this.key(id);
-      const update = this.db.prepare(
-        "UPDATE loads SET revision=?,reserved_micro=? WHERE run_id=? AND id=?",
-      );
-      const model = JSON.parse(this.required(id, true).model_json);
-      model.loads.forEach((l: Row, i: number) =>
-        update.run(
-          checkpoint.load_revisions[i],
-          checkpoint.load_reserved[i],
-          key,
-          l.id,
-        ),
-      );
+      if (!checkpoint.pool) {
+        const update = this.db.prepare(
+          "UPDATE loads SET revision=?,reserved_micro=? WHERE run_id=? AND id=?",
+        );
+        const model = JSON.parse(this.required(id, true).model_json);
+        model.loads.forEach((l: Row, i: number) =>
+          update.run(
+            checkpoint.load_revisions[i],
+            checkpoint.load_reserved[i],
+            key,
+            l.id,
+          ),
+        );
+      }
       const supply = this.db.prepare(
-        "INSERT INTO receiving(run_id,sku,quantity_micro,revision,reserved_micro) VALUES(?,?,?,?,?) ON CONFLICT(run_id,sku) DO UPDATE SET quantity_micro=excluded.quantity_micro,revision=excluded.revision,reserved_micro=excluded.reserved_micro",
+        "INSERT INTO receiving(run_id,sku,quantity_micro,revision,reserved_micro) VALUES(?,?,?,?,?) ON CONFLICT(run_id,sku) DO UPDATE SET quantity_micro=excluded.quantity_micro,revision=excluded.revision,reserved_micro=excluded.reserved_micro WHERE revision<>excluded.revision OR reserved_micro<>excluded.reserved_micro OR quantity_micro<>excluded.quantity_micro",
       );
       for (const sku of Object.keys(checkpoint.receiving))
         supply.run(
@@ -347,17 +520,41 @@ export class AsrsDatabase {
     }
     this.db
       .prepare(
-        "UPDATE runs SET checkpoint_json=?,summary_json=?,updated_at=? WHERE id=?",
+        "UPDATE runs SET checkpoint_json=?,summary_json=?,updated_at=?,config_json=COALESCE(?,config_json) WHERE id=?",
       )
       .run(
         JSON.stringify(checkpoint),
         JSON.stringify(summary),
         new Date().toISOString(),
+        config ? JSON.stringify(config) : null,
         id,
       );
   }
+  // Accelerated device work is committed with the batch checkpoint. An
+  // instruction can be issued and completed within the same transaction.
+  simulatedRecorder(id: string) {
+    const key = this.key(id);
+    const action = this.db.prepare(
+      "INSERT INTO device_actions(run_id,request_id,payload_json,status,attempts) VALUES(?,?,?,'completed',1) ON CONFLICT(run_id,request_id) DO UPDATE SET attempts=attempts+1,status='completed',error=''",
+    );
+    const confirmation = this.db.prepare(
+      "INSERT INTO confirmations VALUES(?,?,?,?,?,?)",
+    );
+    return (work: DeviceAction, hash: string, result: Row, actor: string) => {
+      action.run(key, work.request_id, JSON.stringify(work));
+      confirmation.run(
+        key,
+        work.request_id,
+        hash,
+        JSON.stringify(result),
+        actor,
+        new Date().toISOString(),
+      );
+    };
+  }
   sink(id: string): SimulationSink {
     const key = this.key(id);
+    const sample = this.db.prepare("INSERT INTO utilization_samples VALUES(?,?,?)");
     const event = this.db.prepare(
         `INSERT INTO events(run_id,${eventFields.join(",")}) VALUES(${Array(
           eventFields.length + 1,
@@ -365,8 +562,14 @@ export class AsrsDatabase {
           .fill("?")
           .join(",")})`,
       ),
+      review = this.db.prepare(
+        "INSERT INTO manual_reviews(run_id,source_row,event_sequence) VALUES(?,?,?)",
+      ),
       updateLoad = this.db.prepare(
         "UPDATE loads SET quantity_micro=?,location=? WHERE run_id=? AND id=?",
+      ),
+      trackedLoad = this.db.prepare(
+        "UPDATE loads SET quantity_micro=?,location=?,revision=?,reserved_micro=?,lot=?,tote_id=?,previous_tote_id=?,slot_id=?,zone_id=?,mode=?,location_rule=?,address=?,rack=?,crane=? WHERE run_id=? AND id=?",
       ),
       receiving = this.db.prepare(
         "INSERT INTO receiving(run_id,sku,quantity_micro) VALUES(?,?,?) ON CONFLICT(run_id,sku) DO UPDATE SET quantity_micro=quantity_micro+excluded.quantity_micro",
@@ -374,14 +577,23 @@ export class AsrsDatabase {
       line = this.db.prepare(
         "UPDATE orders SET fulfilled_micro=fulfilled_micro+?,status=?,shortage_micro=? WHERE run_id=? AND source_row=?",
       ),
-      cycle = this.db.prepare("INSERT INTO cycles VALUES(?,?,?,?,?,?)");
+      cycle = this.db.prepare("INSERT INTO cycles VALUES(?,?,?,?,?,?)"),
+      saveTask = this.db.prepare(
+        "INSERT INTO station_tasks(run_id,id,state,station_id,payload_json) VALUES(?,?,?,?,?) ON CONFLICT(run_id,id) DO UPDATE SET state=excluded.state,payload_json=excluded.payload_json",
+      );
     return {
+      sample: ({ at, used }) => { sample.run(key, at, JSON.stringify(used)); },
       task: (task) => {
-        this.db
-          .prepare(
-            "INSERT INTO station_tasks(run_id,id,state,station_id,payload_json) VALUES(?,?,?,?,?) ON CONFLICT(run_id,id) DO UPDATE SET state=excluded.state,payload_json=excluded.payload_json",
-          )
-          .run(key, task.id, task.state, task.station_id, JSON.stringify(task));
+        const save = () =>
+          saveTask.run(
+            key,
+            task.id,
+            task.state,
+            task.station_id,
+            JSON.stringify(task),
+          );
+        if (this.batchedTasks) this.batchedTasks.set(task.id, save);
+        else save();
       },
       event: (r) => {
         event.run(
@@ -392,7 +604,31 @@ export class AsrsDatabase {
               : r[field],
           ),
         );
-        if (r.load_id)
+        if (r.kind === "MANUAL_REVIEW_REQUIRED") {
+          review.run(key, r.source_row, r.sequence);
+          this.reviewCounts.delete(id);
+        }
+        if (r.load_id && r.zone_id) {
+          const empty = r.kind === "EMPTY_REMOVED" || !r.slot_id;
+          trackedLoad.run(
+            r.load_balance_micro,
+            r.load_location,
+            r.tote_revision,
+            r.load_reserved_micro,
+            empty ? "" : r.tote_lot,
+            empty ? "" : r.tote_id,
+            r.kind === "EMPTY_REMOVED" ? r.tote_id : r.previous_tote_id,
+            empty ? "" : r.slot_id,
+            r.zone_id,
+            r.mode,
+            r.location_rule,
+            empty ? "" : r.address,
+            empty ? "" : r.rack,
+            r.assigned_crane,
+            key,
+            r.load_id,
+          );
+        } else if (r.load_id)
           updateLoad.run(r.load_balance_micro, r.load_location, key, r.load_id);
         if (r.receiving_delta_micro)
           receiving.run(key, r.sku, r.receiving_delta_micro);
@@ -458,9 +694,12 @@ export class AsrsDatabase {
           _cycle_kind ||
           (row.kind === "ORDER_OUT"
             ? "pick"
-            : ["REPLENISH_IN", "RETURN_PUTAWAY", "REFILL_CONFIRMED"].includes(
-                  row.kind,
-                )
+            : [
+                  "REPLENISH_IN",
+                  "RETURN_PUTAWAY",
+                  "REFILL_CONFIRMED",
+                  "REPLACEMENT_PACKED",
+                ].includes(row.kind)
               ? "refill"
               : "");
         if (!cycleKind && row.cycle_id) {
@@ -507,6 +746,7 @@ export class AsrsDatabase {
             "REPLENISH_IN",
             "RETURN_PUTAWAY",
             "REFILL_CONFIRMED",
+            "REPLACEMENT_PACKED",
           ].includes(row.kind)
             ? row.quantity_micro
             : 0,
@@ -519,6 +759,35 @@ export class AsrsDatabase {
       return {
         rows,
         next_after: rows.at(-1)?.sequence ?? after,
+        done: rows.length < limit,
+      };
+    }
+    if (kind === "manual-review") {
+      let where = "m.run_id=? AND m.source_row>?";
+      if (query.sku) {
+        where += " AND o.sku=?";
+        args.push(String(query.sku));
+      }
+      if (query.status) {
+        if (!["open", "handed_off"].includes(query.status))
+          throw new Error("Unknown manual review status");
+        where += " AND m.status=?";
+        args.push(String(query.status));
+      }
+      const rows: Row[] = (
+        this.db
+          .prepare(
+            `SELECT m.source_row,m.event_sequence,m.status,m.handed_off_by,m.handed_off_at,m.note,
+          o.date,o.source_time,o.order_reference,o.store,o.sku,o.quantity_micro,o.uom,e.reason,e.simulation_time_local
+          FROM manual_reviews m JOIN orders o ON m.run_id=o.run_id AND m.source_row=o.source_row
+          JOIN events e ON m.run_id=e.run_id AND m.event_sequence=e.sequence
+          WHERE ${where} ORDER BY m.source_row LIMIT ?`,
+          )
+          .all(...args, limit) as Row[]
+      ).map((r) => ({ ...r, review_id: reviewId(id, r.source_row) }));
+      return {
+        rows,
+        next_after: rows.at(-1)?.source_row ?? after,
         done: rows.length < limit,
       };
     }
@@ -549,6 +818,28 @@ export class AsrsDatabase {
       };
     }
     throw new Error("Unknown simulation data view");
+  }
+  handoff(id: string, sourceRow: number, note: string, actor: string) {
+    if (!Number.isSafeInteger(sourceRow) || sourceRow < 1)
+      throw new Error("A positive source_row is required");
+    const handed_off_at = new Date().toISOString();
+    const update = this.db
+      .prepare(
+        `UPDATE manual_reviews SET status='handed_off',handed_off_at=?,handed_off_by=?,note=?
+      WHERE run_id=? AND source_row=? AND status='open'`,
+      )
+      .run(handed_off_at, actor, note, this.key(id), sourceRow);
+    if (!update.changes)
+      throw new WorkflowConflict("Review is missing or already handed off");
+    this.reviewCounts.delete(id);
+    return {
+      review_id: reviewId(id, sourceRow),
+      source_row: sourceRow,
+      status: "handed_off",
+      handed_off_at,
+      handed_off_by: actor,
+      note,
+    };
   }
   confirmation(id: string, request: string): Row | undefined {
     return this.db
@@ -663,7 +954,10 @@ export class AsrsDatabase {
         .all(this.key(id), query.sku || "", query.sku || "") as Row[]
     ).map((row) => ({
       ...row,
-      available_micro: row.quantity_micro - row.reserved_micro,
+      available_micro:
+        row.zone_id && row.location !== row.address
+          ? 0
+          : row.quantity_micro - row.reserved_micro,
       run_id: id,
     }));
   }

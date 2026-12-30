@@ -84,8 +84,9 @@ An exact count requires a feasible packing and proof that fewer racks cannot wor
 1. In **Stock requirements → Attribute hierarchy**, open **Review hierarchy**. The editor uses saved levels when available. **Auto suggest** looks for relationships among enabled Boolean columns without relying on their names. Review these patterns against your storage rules.
 2. Drag attributes between levels or use the dropdowns. Use the arrows to move a whole level. Moving a rule to **Unassigned** disables it while preserving its saved location values. Dimensions, weight and oversize handling stay separate.
 3. Check the branch preview. Parent totals include their children. Capacity counts physical slots matching the selected levels before weight, footprint and rack constraints. The slot-based rack estimate is a lower bound. Recalculate stock to check the minimum for each combination.
-4. Choose **Apply hierarchy** to save the rules and invalidate the old placement result. Review conflicts before applying. Earlier grids keep their previous behavior until you apply a hierarchy.
-5. In **Warehouse grid → Assign attributes**, select one or more zones and apply all level 1 values. Select one or more aisles, racks, rack levels or slots. Set as many child levels as needed and click **Apply** once. For example, a rack can inherit Chilled from its zone and store both Flammable and Tablet. You can change Tablet later without re-entering Flammable. For any hierarchy depth, earlier levels must be inherited or set at that same location before saving. Inherited values remain locked.
+4. To enter only positive child flags, enable **Save only Yes for child levels**. Applying this option removes previously saved No entries for active child levels. For example, with Chilled → Flammable → Tablet, set Chilled to Yes or No on each zone. On a tablet rack, mark Tablet as Yes and leave Flammable blank. Matching treats the blank as No after checking for inherited values. Choosing No clears a local child flag. Auto Suggest also writes only Yes for child flags. SKU requirements and physical limits stay unchanged.
+5. Choose **Apply hierarchy** to save the rules and invalidate the old placement result. Review conflicts before applying. Earlier grids keep their previous behavior until you apply a hierarchy.
+6. In **Warehouse grid → Assign attributes**, select one or more zones and apply all Level 1 values. Select one or more aisles, racks, rack levels or slots. Set the required child flags and click **Apply** once. Inherited values remain locked. With the Yes-only option off, earlier levels must be inherited or set at that same location before saving.
 
 ### Detect and review rack aisles
 
@@ -99,7 +100,7 @@ An exact count requires a feasible packing and proof that fewer racks cannot wor
 
 ### Suggest child assignments (optional)
 
-1. In **Warehouse grid → Assign attributes**, set every Level 1 field for every zone containing racks. Use the actual facility boundaries for values such as Chilled and Ambient. An explicit No counts as a value. Unset does not.
+1. In **Warehouse grid → Assign attributes**, confirm the Level 1 values for each zone before using Auto Suggest. Use the actual facility boundaries for values such as Chilled and Ambient. Storage matching uses **No** for unset flags. Auto Suggest still needs explicit zone rules before it can write child assignments.
 2. Choose an **Allocation mode**. **Minimum racks** lets child combinations share a rack using shelf and slot rules. **Dedicated racks** keeps each final combination on separate racks. The numbers beside each mode are targets for full racks. A shortage of suitable positions or existing assignments may change the number needed.
 3. Check **Replan existing child rules** for a fresh allocation. Leave it unchecked to retain existing assignments and fill gaps. Both modes preserve zone rules, local storage limits and oversize capability.
 4. Choose **Auto suggest allocation**. Review the assigned, unassigned and shared rack counts and the number of mixed aisles. Select one or more aisles, racks, rack levels or slots. Each local attribute level has its own controls. For example, if a rack inherits Chilled and stores both Flammable and Tablet, you can change Tablet directly. Inherited values stay locked. For a selection of multiple locations, the panel shows choices shared by all of them. Complete earlier levels first on an empty location. Use **View capacity** to check for shortages and **Undo draft edit** to reverse a change.
@@ -111,7 +112,7 @@ Auto Suggest uses two steps within each Level 1 group.
 - **Open racks by travel distance.** Prefer the shortest return trip to a single workstation using the directed lanes and their lengths in metres. Loaded AMRs cannot pass through another rack. At equal distances, prefer an aisle already holding the same attributes when compatible racks are available. Use address order for remaining ties and when there are no workstations. Saved assignments and physical eligibility take priority. Only actual ASRS buffers count.
 - **Group attributes by aisle.** Group matching child combinations within each zone and aisle while keeping the same number of racks at each travel distance. Extend saved assignments first. If an aisle must contain different combinations, prefer those with the most inherited levels in common. A mixed aisle contains more than one assigned child combination. Unassigned racks do not count toward that total.
 
-The draft stops assigning child rules once demand is covered. Surplus racks in each group remain gray and retain their zone membership and Level 1 values. They cannot receive stock until the remaining levels are assigned. Auto Suggest does not move racks between temperature groups or change the travel scoring used by layout generation.
+The draft stops assigning child rules once demand is covered. Surplus racks in each group remain gray and retain their zone membership and Level 1 values. They can receive compatible stock with **No** for the remaining unset flags. Auto Suggest does not move racks between temperature groups or change the travel scoring used by layout generation.
 
 ### Work with the warehouse grid
 
@@ -126,13 +127,13 @@ In **Design → Zone** or **Assign attributes**, start a drag in empty space and
 - **Physical storage** is a locked final level, including when there are no custom attributes. Each branch splits into **Standard** and **Oversize / Overweight**. The system checks rotated dimensions and weight against the standard slot and applicable machine limits. A SKU exceeding both limits counts once. Set **Oversize-capable storage** and appropriate local limits on eligible locations under **Assign attributes → Local limits and overrides**.
 - Parent rows count assigned positions, including only actual ASRS buffers. Physical rows estimate usable positions. They check contiguous spaces, local limits and the required starting shelf for overweight stock (level 2, or level 1 for a single-level rack). Standard demand can use spare capable slots without counting them twice. A shortage can appear even when a parent has enough total slots. Generation checks the final arrangement and total rack weight.
 - **Validate** links to missing inputs and highlights issues on the grid. Invalid geometry, missing workstations or racks and stale stock prevent generation. Shortages and missing profiles can produce a partial layout. Review actual placements and unassigned loads after generation.
-- In **Validate**, click a rack to inspect its address. Select a rack level and slot to see the rules at the zone, aisle, rack, rack level and slot. Blue values are set on that row. Plain values are inherited, and **Unset** means the attribute has no value yet. Expand **Storage limits and other attributes** to see the selected slot’s limits and their sources. The inspector is read-only.
+- In **Validate**, click a rack to inspect its address. Select a rack level and slot to see the rules at the zone, aisle, rack, rack level and slot. Blue values are set on that row. Plain values are inherited. **No (default)** means the flag has no saved value at this location or its parents. Expand **Storage limits and other attributes** to see the selected slot’s limits and their sources. The inspector is read-only.
 
-For the supplied medicine data, a chilled tablet branch can use `chilled=Yes` at a zone and `tablet=Yes`, `flammable=No` at a bay. A general ambient branch needs all three set to No. **Unset** permits further classification and cannot satisfy an explicit No. Every occupied slot must match every confirmed rule. Loads missing a required value stay unassigned. Step 4 shows the reason.
+For the supplied medicine data, a chilled tablet branch can use `chilled=Yes` at a zone and `tablet=Yes` at a bay. An unset `flammable` flag defaults to No. If all three flags are unset, the location matches the general ambient branch. A SKU requiring Yes needs an explicit or inherited Yes on the location. Loads missing a required SKU value stay unassigned. Step 4 shows the reason.
 
 Grid exports store ordered key groups in `attribute_hierarchy` and mirror level numbers in `attribute_catalog`. Importing another CSV keeps confirmed levels and leaves new rules unassigned for review.
 
-In a **SKU attributes CSV**, an empty or whitespace-only Boolean cell means **No**, even when replacing a previous Yes. Blank dimensions and weights stay missing. An omitted column supplies no value. On the **warehouse grid**, a location inherits its parent's rules. An attribute with no local or inherited value stays **Unset**.
+In a **SKU attributes CSV**, an empty or whitespace-only Boolean cell means **No**, even when replacing a previous Yes. Blank dimensions and weights stay missing. An omitted column supplies no value. On the **warehouse grid**, capacity, slotting and replenishment apply the default No after inheritance. The grid keeps the flag editable until a value is explicitly saved.
 
 ## Initialize the database and integration access
 
@@ -146,17 +147,17 @@ The first start creates `.data/app.sqlite` and migrates existing workspace and a
 
 Use **Overview → Create backup** to create a consistent SQLite snapshot. Include original upload files in your backups too.
 
-## Set up ASRS simulation
+## Set up manual and ASRS simulation
 
-1. Calculate stock requirements for ASRS, import the ASRS grid, generate the layout and publish the warehouse.
-2. Import the original order file if the selected history has no retained order lines.
-3. Open **ASRS simulation → New simulation → Connect**. The current server provides a temporary read key automatically. Select the published warehouse and order history.
-4. Choose dates/months, replenishment lead time and **Automatic demonstration**, then press **Prepare simulation**. Review the finite opening supply in **Open run data**, then press **Start** on the main screen. Runs use real time at 1×, including travel and station work. All selected orders queue at Start; their original dates remain available for auditing.
-5. Follow the 3D warehouse and task progress on the main screen. Use **Pause/Resume** to control execution and **Open run data** to open balances, tables, API history and exports in a separate tab.
+1. Choose a warehouse grid and set its physical zones and attributes. Use a mini-load ASRS layout for automated zones. AMR shelf layouts support manual handling.
+2. Calculate stock, generate the layout, register the warehouse and publish a release. Each usable load must fit a single verified storage slot. If validation passes with unassigned loads, check the warning on **Publish** to route affected order lines to human review. Import original order lines if the dataset contains only aggregates.
+3. Open **ASRS simulation → New simulation → Connect**. Choose a published warehouse and order history. Choose one **Replenishment strategy** for every zone in this run. **Item 1 · Dynamic** allows any compatible free slot in the original zone. **Item 2 · Fixed** (default) limits each SKU to its published set of slots in that zone. To compare strategies, start another simulation using the same published layout.
+4. Select dates and an order flow. **One wave** finishes after all work clears. **Continuous · accept live orders** stays open between orders. **Continuous · repeat selected orders** queues a new wave after the previous work clears.
+5. Select an opening reserve and automatic or operator confirmation. Choose **Prepare simulation**, review balances in **Open run data**, then press **Start**.
+6. Use **Tote operations** to monitor replacement queues, enter new orders and receive stock. In operator mode, confirm the scans and counts shown for each task. Pause before closing the browser if you want to freeze the clock.
+7. Select **Open run data → Human review** to inspect order lines with no eligible slot. Export the list or record the person or work reference handling each line. [Recording a handoff](docs/ASRS.md#human-review) leaves stock and fulfillment unchanged.
 
-The automatic device client confirms movements, stock verification, picking and finite-source refills through the authenticated [station APIs](docs/STATION_WORKFLOW.md). External mode allows integration clients to supply confirmations instead.
-
-Picking deducts tote stock only when its confirmation commits. Refilling transfers existing supply into a tote. Simulation stock is persisted separately from operational inventory, and the server continues execution when the browser is closed. Older runs remain readable; prepare a new run to use the confirmation workflow.
+New runs default to **1×**. Use **Starting speed** during setup or **Speed** beside the run controls to choose 1×, 2×, 5×, 10×, 50×, 100× or **MAX**. MAX runs through scheduled events as quickly as possible. External confirmations are still required in operator mode. A confirmed empty tote leaves the slot and returns to the reusable pool. A different tote carrying the same SKU becomes available after confirmed putaway. The [station APIs](docs/STATION_WORKFLOW.md) record these changes against a separate simulation ledger. Operational balances stay unchanged.
 
 Follow the [ASRS setup and operation instructions](docs/ASRS.md) for source connections, playback controls and stock-flow exports. Stop the server and back up the complete `.data/` directory to preserve both warehouse and simulation databases.
 
@@ -191,6 +192,28 @@ Keep `.data/` when updating or moving the application. To restore the backup whi
 ```bash
 tar -xzf ../layout-generator-data-backup.tar.gz
 ```
+
+## Utilization in ASRS and AMR simulations
+
+Open **Monitor** during a run or open a saved result. Select **Workstation**, **Machine** or **Inventory** to see the individual stations, machines or zones. **History** shows the readings on the simulation clock. Use **Export CSV** for warehouse and individual records, including the original counts, capacity, running minimum, maximum, first timestamps and weighted average. In AMR, choose the saved layout first and use the run selector beside Utilization to reopen an earlier result.
+
+| Measurement | Numerator | Denominator |
+| --- | --- | --- |
+| Workstation | Seconds spent serving picks or refills, including confirmation waits in service | Station count × interval seconds |
+| Machine | Seconds committed to a crane cycle or robot assignment, including travel and waits until release | Crane or robot count × interval seconds |
+| Inventory | Occupied slots at the end of the interval | All usable storage slots, occupied and empty |
+
+ASRS counts physically stored totes and excludes blocked or inactive positions from capacity. An empty reservation is vacant. AMR counts stocked shelf slots even while their rack travels. The transport-only reference map has no shelf inventory, so its inventory rate is unavailable. Manual operators in a mixed ASRS run have station readings only.
+
+Readings cover simulated minutes. Pausing preserves the open interval, and stopping or completing saves its remaining seconds. The minimum and maximum use the recorded intervals, including the last partial one. The average weights each reading by its interval duration. A resumed run created before this feature starts recording when resumed. Earlier finished runs have no utilization history.
+
+Local endpoints are `GET /api/asrs/runs/{id}/utilization`, `GET /api/amr/utilization?id={id}` and `GET /api/amr/utilization/runs?workspaceId={id}`. Append `.csv` to the utilization path before the query to download all recorded intervals. JSON includes the resource order, latest summary and raw samples. Supply `after` in simulated seconds for the next page. ASRS returns up to 2,048 intervals per response. Each sample lists station seconds, machine seconds and occupied slots by zone in that order.
+
+### Delete a finished simulation
+
+Select the run on the ASRS monitor or **Simulation data** page, or beside **Utilization** in AMR. Choose **Delete run**, check the run details and select **Delete permanently**. Export any records you need first. This removes the selected simulation and its results, including utilization history, ASRS ledger entries or AMR run files. Warehouse layouts, imported orders, operational stock and other runs stay intact.
+
+The local routes `DELETE /api/asrs/runs/{id}` and `DELETE /api/amr/runs/{id}` accept completed, stopped and failed runs. This includes ASRS runs completed with shortages. A run that can still start or resume must finish or be stopped first.
 
 ## Run the AMR simulation
 

@@ -1937,6 +1937,32 @@ th[aria-sort="descending"] {
   justify-content: flex-end;
   margin-top: 26px;
 }
+.button.delete-run {
+  color: #a12a23;
+  border-color: #e6ccc8;
+}
+.button.delete-run:hover:not(:disabled) {
+  background: #fff3f1;
+  border-color: #cb8b85;
+}
+.delete-run-dialog {
+  max-width: 480px;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+}
+.delete-run-dialog .dialog-inner p {
+  font-size: 14px;
+  line-height: 1.55;
+}
+.button.confirm-delete-run {
+  background: #b33329;
+  border-color: #b33329;
+  color: white;
+}
+.button.confirm-delete-run:hover:not(:disabled) {
+  background: #92251e;
+  border-color: #92251e;
+}
 .boot {
   height: 100vh;
   display: flex;
@@ -3397,6 +3423,18 @@ th[aria-sort="descending"] {
   margin-left: auto;
   gap: 8px;
 }
+.asrs-speed {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.asrs-speed select {
+  width: auto;
+  min-width: 80px;
+  min-height: 38px;
+}
 .asrs-monitor-actions .button,
 .asrs-monitor-actions .icon-button {
   min-height: 38px;
@@ -3607,7 +3645,7 @@ th[aria-sort="descending"] {
 }
 .asrs-data-selection {
   flex: 1 1 260px;
-  max-width: 420px;
+  max-width: 540px;
 }
 .asrs-back-link {
   display: inline-flex;
@@ -3805,3 +3843,35 @@ th[aria-sort="descending"] {
 .storage-settings input[aria-invalid="true"] {
   border-color: #a63028;
 }
+
+.zone-equipment {
+  grid-column: 1 / -1;
+  border-block: 1px solid var(--line);
+  margin: 12px 0 18px;
+  padding: 10px 0;
+  font-size: 13px;
+}
+.zone-equipment summary { cursor: pointer; font-weight: 600; }
+.zone-equipment p { color: var(--muted); line-height: 1.5; }
+.zone-equipment > div, .tote-action {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
+  align-items: end;
+  margin: 10px 0;
+  min-width: 0;
+  padding: 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+}
+.zone-equipment label, .tote-action label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.tote-action strong { grid-column: 1 / -1; font-size: 14px; }
+.tote-action input, .tote-action select, .zone-equipment select { min-width: 0; width: 100%; }
+.tote-zones { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 12px; }
+.tote-zones span { border-radius: 5px; background: #e8f3f2; color: #17635e; font-size: 12px; padding: 6px 9px; }

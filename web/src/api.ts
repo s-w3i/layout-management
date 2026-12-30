@@ -14,7 +14,9 @@ export async function api(
   });
   const data = await response.json();
   if (!response.ok)
-    throw new Error(data.error ?? `Request failed (${response.status})`);
+    throw Object.assign(new Error(data.error ?? `Request failed (${response.status})`), {
+      status: response.status,
+    });
   return data;
 }
 export async function pollJob(

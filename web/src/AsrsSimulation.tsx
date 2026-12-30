@@ -1,3 +1,9 @@
+import { Utilization } from "./Utilization";
+import { DeleteRun } from "./DeleteRun";
+import { finishedRunStates as terminal } from "../../shared/simulation";
+import { ZoneEquipment } from "./ZoneEquipment";
+import type { ReplenishmentStrategy } from "../../shared/putaway";
+import { strategyLabel, ToteOperations } from "./ToteOperations";
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import {
   Activity,
@@ -16,6 +22,9 @@ import {
 import {
   defaultAsrsSettings,
   asrsEngineVersion,
+  asrsSpeedLabel,
+  asrsSpeeds,
+  type AsrsSpeed,
   type AsrsSettings,
   type AsrsModel,
   type DateMode,
@@ -27,6 +36,35 @@ import { Badge, Field, Metric, Panel, Table, count } from "./components";
 
 const Layout3D = lazy(() => import("./Layout3D"));
 const ea = (q: unknown) => exactQuantity(Number(q ?? 0));
+function SpeedSelect({
+  speed,
+  onChange,
+  disabled,
+  label,
+}: {
+  speed: AsrsSpeed;
+  onChange: (speed: AsrsSpeed) => void;
+  disabled?: boolean;
+  label: string;
+}) {
+  return (
+    <select
+      aria-label={label}
+      value={speed}
+      disabled={disabled}
+      onChange={(e) => {
+        const choice = asrsSpeeds.find((s) => String(s) === e.target.value);
+        if (choice !== undefined) onChange(choice);
+      }}
+    >
+      {asrsSpeeds.map((s) => (
+        <option key={s} value={s}>
+          {asrsSpeedLabel(s)}
+        </option>
+      ))}
+    </select>
+  );
+}
 const modes: [DateMode, string][] = [
   ["one_date", "One date"],
   ["multiple_dates", "Multiple dates"],
@@ -34,20 +72,21 @@ const modes: [DateMode, string][] = [
   ["multiple_months", "Multiple months"],
   ["full", "Full dataset"],
 ];
-const terminal = new Set([
-  "completed",
-  "completed_with_shortages",
-  "failed",
-  "stopped",
-]);
 const eventKinds = [
   "OPENING",
+  "EMPTY_REMOVED",
+  "SLOT_RESERVED",
+  "PREPARATION_REQUESTED",
+  "PUTAWAY_CONFIRMED",
+  "REPLACEMENT_PACKED",
+  "PICK_FACE_CONFIRMED",
   "ORDER_OUT",
   "REPLENISH_REQUEST",
   "REPLENISH_IN",
   "RETURN_IN",
   "RETURN_PUTAWAY",
   "UNFULFILLED",
+  "MANUAL_REVIEW_REQUIRED",
   "TOTE_PICKUP",
   "WORKSTATION_ARRIVAL",
   "WORKSTATION_DEPARTURE",
@@ -69,10 +108,20 @@ const eventKinds = [
   "EXCEPTION_RESOLVED",
 ];
 
+const identityColumns = [
+  { key: "tote_id", label: "Tote" },
+  { key: "lot", label: "Lot" },
+  { key: "previous_tote_id", label: "Previous tote" },
+  { key: "slot_id", label: "Slot" },
+  { key: "zone_id", label: "Zone" },
+  { key: "location_rule", label: "Location rule" },
+];
+const supported = (w?: Row) =>
+  ["AMR", "Manual", "Mini-load ASRS"].includes(w?.system_type);
 const taskColumns = [
   { key: "id", label: "Task" },
   { key: "station_id", label: "Station" },
-  { key: "tote_id", label: "Tote" },
+  ...identityColumns,
   { key: "sku", label: "SKU" },
   { key: "kind", label: "Purpose" },
   { key: "state", label: "State" },
@@ -140,6 +189,10 @@ export default function AsrsSimulation({
   const [settings, setSettings] = useState<AsrsSettings>(() =>
     structuredClone(defaultAsrsSettings),
   );
+  const [equipment, setEquipment] = useState<Row | null>(null);
+  const [strategy, setStrategy] = useState<ReplenishmentStrategy>("fixed");
+  const [runMode, setRunMode] = useState("once");
+  const [sampleSupply, setSampleSupply] = useState(true);
   const [executionMode, setExecutionMode] = useState("simulated");
   const [name, setName] = useState("ASRS simulation"),
     [busy, setBusy] = useState(""),
@@ -157,7 +210,14 @@ export default function AsrsSimulation({
   const [view, setView] = useState("3d"),
     [crane, setCrane] = useState(""),
     [rack, setRack] = useState("");
-  const [tab, setTab] = useState("events"),
+  const [reviewStatus, setReviewStatus] = useState("open");
+  const [refreshReview, setRefreshReview] = useState(0);
+  const [tab, setTab] = useState(() =>
+      dataOnly &&
+      new URLSearchParams(window.location.search).get("tab") === "manual-review"
+        ? "manual-review"
+        : "events",
+    ),
     [rows, setRows] = useState<Row[]>([]),
     [stock, setStock] = useState<Row[]>([]);
   const [sku, setSku] = useState(""),
@@ -170,7 +230,9 @@ export default function AsrsSimulation({
     [follow, setFollow] = useState(true);
   const [received, setReceived] = useState(performance.now());
   const [setupOpen, setSetupOpen] = useState(
-    !initialRunId && !localStorage.getItem("layout-generator-asrs-run"),
+    !dataOnly &&
+      !initialRunId &&
+      !localStorage.getItem("layout-generator-asrs-run"),
   );
   const source = () => ({ base_url: url, token });
   const execute = async (label: string, action: () => Promise<void>) => {
@@ -186,18 +248,20 @@ export default function AsrsSimulation({
   };
   const selectRun = (next: string) => {
     setError("");
-    setSetupOpen(!next);
+    setSetupOpen(!dataOnly && !next);
     setId(next);
     setConfiguration(null);
     setRun(null);
     setRows([]);
     setStock([]);
+    setPage(null);
     setCursor(0);
     setCursors([]);
     setFollow(true);
     if (dataOnly) {
       const destination = new URL(window.location.href);
-      destination.searchParams.set("run", next);
+      if (next) destination.searchParams.set("run", next);
+      else destination.searchParams.delete("run");
       window.history.replaceState(null, "", destination);
     } else {
       localStorage.setItem("layout-generator-asrs-run", next);
@@ -212,6 +276,14 @@ export default function AsrsSimulation({
     const values: Row[] = await api("/api/asrs/runs");
     setHistory(values);
     return values;
+  };
+  const forgetRun = (available = history) => {
+    const remaining = available.filter((item) => item.id !== id);
+    if (localStorage.getItem("layout-generator-asrs-run") === id)
+      localStorage.removeItem("layout-generator-asrs-run");
+    setHistory(remaining);
+    selectRun(remaining[0]?.id ?? "");
+    if (available.length === 100) void list().catch((e) => setError(e.message));
   };
   useEffect(() => {
     if (visible)
@@ -263,6 +335,12 @@ export default function AsrsSimulation({
           timer = setTimeout(refresh, terminal.has(value.status) ? 10000 : 600);
       } catch (e) {
         if (!stopped) {
+          if ((e as { status?: number }).status === 404) {
+            // A second tab may have removed the run while this one was open.
+            const available = await list().catch(() => history);
+            if (!stopped) forgetRun(available);
+            return;
+          }
           setError((e as Error).message);
           timer = setTimeout(refresh, 3000);
         }
@@ -297,14 +375,40 @@ export default function AsrsSimulation({
     };
   }, [connection, dataset]);
   useEffect(() => {
+    setEquipment(null);
+    if (
+      !connection ||
+      !connection.warehouses.some(
+        (w: Row) =>
+          w.id === warehouse && w.published_release_id && supported(w),
+      )
+    )
+      return;
+    let active = true;
+    void api("/api/asrs/zones", {
+      method: "POST",
+      body: JSON.stringify({ ...source(), warehouse_id: warehouse }),
+    })
+      .then((p) => {
+        if (active) setEquipment(p);
+      })
+      .catch((e) => {
+        if (active) setError(e.message);
+      });
+    return () => {
+      active = false;
+    };
+  }, [connection, warehouse]);
+  useEffect(() => {
     setCursor(0);
     setCursors([]);
     setRows([]);
     setPage(null);
-  }, [id, sku, sourceRow, kind, movement, tab, follow]);
+  }, [id, sku, sourceRow, kind, movement, tab, follow, reviewStatus]);
   const ledger = tab === "events" || tab === "sku-movements";
   const query = new URLSearchParams({
     sku,
+    ...(tab === "manual-review" ? { status: reviewStatus } : {}),
     ...(ledger
       ? {
           source_row: sourceRow,
@@ -317,6 +421,14 @@ export default function AsrsSimulation({
   }).toString();
   useEffect(() => {
     if (!dataOnly || !visible || !id || !run?.state) return;
+    if (tab === "manual-review" && window.location.hash === "#review-tabs") {
+      document.getElementById("review-tabs")?.scrollIntoView();
+      window.history.replaceState(
+        null,
+        "",
+        window.location.pathname + window.location.search,
+      );
+    }
     let stopped = false,
       timer: ReturnType<typeof setTimeout>;
     const controller = new AbortController();
@@ -353,7 +465,17 @@ export default function AsrsSimulation({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [dataOnly, id, visible, tab, query, run?.status, !!run?.state]);
+  }, [
+    dataOnly,
+    id,
+    visible,
+    tab,
+    query,
+    run?.status,
+    !!run?.state,
+    refreshReview,
+    run?.manual_review?.open,
+  ]);
   const control = (action: string, extra: Row = {}) =>
     execute("Updating simulation", async () => {
       const value = await api(`/api/asrs/runs/${id}/control`, {
@@ -372,9 +494,19 @@ export default function AsrsSimulation({
       state && configuration
         ? {
             cranes: state.cranes,
+            slots: configuration.model.putaway?.slots,
+            placements:
+              state.placements &&
+              Object.fromEntries(
+                configuration.model.loads.map((l, i) => [
+                  l.id,
+                  state.placements[i],
+                ]),
+              ),
             now: state.now,
             received_at: received,
             axes: run!.config.settings.axes,
+            speed: run!.config.settings.speed,
             running: visible && run!.status === "running",
             quantities: Object.fromEntries(
               configuration.model.loads.map((l, i) => [
@@ -384,15 +516,21 @@ export default function AsrsSimulation({
             ),
           }
         : undefined,
-    [state, configuration, received, visible, run?.status],
+    [
+      state,
+      configuration,
+      received,
+      visible,
+      run?.status,
+      run?.config.settings,
+    ],
   );
   const selectedCrane = state?.cranes.find((c: Row) => c.id === crane);
   const selectedWarehouse = connection?.warehouses.find(
     (w: Row) => w.id === warehouse,
   );
   const validWarehouse =
-    selectedWarehouse?.system_type === "Mini-load ASRS" &&
-    selectedWarehouse?.published_release_id;
+    supported(selectedWarehouse) && selectedWarehouse?.published_release_id;
   const chosen =
     mode === "full"
       ? (calendar?.dates?.length ?? 0)
@@ -451,6 +589,16 @@ export default function AsrsSimulation({
       </select>
     </Field>
   );
+  const deleteRun = run && run.id === id && terminal.has(run.status) && (
+    <DeleteRun
+      key={id}
+      system="ASRS"
+      id={id}
+      label={`${run.config.name} · ${new Date(run.created_at).toLocaleString()}`}
+      disabled={!!busy}
+      onDeleted={forgetRun}
+    />
+  );
   return (
     <div
       className={`asrs-page ${dataOnly ? "asrs-data-page" : "asrs-monitor-page"}`}
@@ -481,7 +629,8 @@ export default function AsrsSimulation({
               <p>
                 {run.config.warehouse_name} · published v
                 {run.config.release_version} · {run.config.dates.length}{" "}
-                selected dates · {run.config.time_zone}
+                selected dates · {run.config.time_zone} ·{" "}
+                {strategyLabel(run.config)}
               </p>
             )}
           </div>
@@ -499,6 +648,7 @@ export default function AsrsSimulation({
             >
               <RefreshCw size={17} aria-hidden="true" />
             </button>
+            {deleteRun}
           </div>
         </header>
       ) : (
@@ -519,6 +669,15 @@ export default function AsrsSimulation({
             <div className="asrs-monitor-actions">
               {run && state && !terminal.has(run.status) && (
                 <>
+                  <label className="asrs-speed">
+                    Speed
+                    <SpeedSelect
+                      label="Simulation speed"
+                      speed={run.config.settings.speed}
+                      disabled={!!busy || legacyRun}
+                      onChange={(speed) => void control("speed", { speed })}
+                    />
+                  </label>
                   <button
                     className="button button-primary"
                     disabled={
@@ -573,6 +732,7 @@ export default function AsrsSimulation({
                   <span className="sr-only"> (opens in a new tab)</span>
                 </a>
               )}
+              {deleteRun}
               <button className="button" onClick={() => setSetupOpen(true)}>
                 <Plus size={16} aria-hidden="true" />
                 New simulation
@@ -580,6 +740,9 @@ export default function AsrsSimulation({
             </div>
           </div>
         )
+      )}
+      {dataOnly && !id && history.length === 0 && (
+        <p className="ut-empty" role="status">No saved ASRS runs. Go back to simulation to prepare a new run.</p>
       )}
       {!dataOnly && setupOpen && (
         <section className="asrs-setup" aria-label="New simulation settings">
@@ -647,9 +810,7 @@ export default function AsrsSimulation({
                       )
                         ? workspaceId
                         : value.warehouses.find(
-                            (w: Row) =>
-                              w.system_type === "Mini-load ASRS" &&
-                              w.published_release_id,
+                            (w: Row) => supported(w) && w.published_release_id,
                           )?.id || "",
                     );
                     setDataset(
@@ -679,25 +840,20 @@ export default function AsrsSimulation({
             {connection && (
               <Panel
                 title="Prepare a simulation"
-                subtitle="Tote opening stock comes from the published layout. All selected orders queue at Start; stock stays isolated within this run."
+                subtitle="Opening stock comes from the published layout. These settings apply only to this run."
               >
                 <div className="form-grid">
-                  <Field label="Published ASRS warehouse">
+                  <Field label="Published warehouse">
                     <select
                       value={warehouse}
                       onChange={(e) => setWarehouse(e.target.value)}
                     >
-                      <option value="">
-                        Choose a published ASRS warehouse
-                      </option>
+                      <option value="">Choose a published warehouse</option>
                       {connection.warehouses.map((w: Row) => (
                         <option
                           key={w.id}
                           value={w.id}
-                          disabled={
-                            w.system_type !== "Mini-load ASRS" ||
-                            !w.published_release_id
-                          }
+                          disabled={!supported(w) || !w.published_release_id}
                         >
                           {w.name} · {w.system_type}
                           {w.published_release_id
@@ -750,11 +906,40 @@ export default function AsrsSimulation({
                     </select>
                   </Field>
                 </div>
+                <Field
+                  label="Replenishment strategy"
+                  hint={
+                    strategy === "fixed"
+                      ? "All zones use only the slots assigned to each SKU in the published layout. A SKU with one slot always returns to it."
+                      : "All zones allow any free, compatible slot in the original zone."
+                  }
+                >
+                  <select
+                    aria-label="Replenishment strategy"
+                    value={strategy}
+                    onChange={(e) =>
+                      setStrategy(e.target.value as ReplenishmentStrategy)
+                    }
+                  >
+                    <option value="dynamic">Item 1 · Dynamic</option>
+                    <option value="fixed">Item 2 · Fixed</option>
+                  </select>
+                </Field>
+                {validWarehouse &&
+                  equipment?.storage_layout.system_type ===
+                    "Mini-load ASRS" && (
+                    <ZoneEquipment
+                      modes={equipment.zone_modes}
+                      onChange={(zone_modes) =>
+                        setEquipment({ ...equipment, zone_modes })
+                      }
+                    />
+                  )}
                 {!validWarehouse && (
                   <p className="asrs-help">
-                    Load the ASRS grid in the planning workflow, calculate
-                    stock, generate the layout, then register and publish it in
-                    Data & inventory.
+                    Load a manual shelf or mini-load ASRS grid in the planning
+                    workflow, calculate stock, generate the layout, then
+                    register and publish it in Data & inventory.
                   </p>
                 )}
                 {calendar && (
@@ -831,6 +1016,33 @@ export default function AsrsSimulation({
                   </>
                 )}
                 <div className="form-grid">
+                  <Field label="Order flow">
+                    <select
+                      value={runMode}
+                      onChange={(e) => setRunMode(e.target.value)}
+                    >
+                      <option value="once">
+                        One wave · stop when complete
+                      </option>
+                      <option value="live">
+                        Continuous · accept live orders
+                      </option>
+                      <option value="repeat">
+                        Continuous · repeat selected orders
+                      </option>
+                    </select>
+                  </Field>
+                  <Field label="Opening reserve">
+                    <select
+                      value={sampleSupply ? "sample" : "empty"}
+                      onChange={(e) =>
+                        setSampleSupply(e.target.value === "sample")
+                      }
+                    >
+                      <option value="sample">Sample stock from demand</option>
+                      <option value="empty">Empty · require receipts</option>
+                    </select>
+                  </Field>
                   <Field label="Equipment and stations">
                     <select
                       value={executionMode}
@@ -838,13 +1050,20 @@ export default function AsrsSimulation({
                     >
                       <option value="simulated">Automatic demonstration</option>
                       <option value="external">
-                        External API confirmations
+                        Operator scans or external API
                       </option>
                     </select>
                   </Field>
+                  <Field label="Starting speed">
+                    <SpeedSelect
+                      label="Starting speed"
+                      speed={settings.speed}
+                      onChange={(speed) => setSettings({ ...settings, speed })}
+                    />
+                  </Field>
                   <Field
                     label="Replenishment preparation lead time (seconds)"
-                    hint="Time to prepare reserved supply stock for refilling. Crane travel and station work take additional time."
+                    hint="Time to prepare replacement stock. Crane travel and station work take additional time."
                   >
                     <input
                       type="number"
@@ -861,9 +1080,18 @@ export default function AsrsSimulation({
                   </Field>
                 </div>
                 <p className="asrs-help">
-                  Real time · 1×. One simulation second takes one running
-                  second, including crane idle time and replenishment delays.
-                  Pause freezes the simulation clock.
+                  {runMode === "repeat"
+                    ? executionMode === "simulated" && sampleSupply
+                      ? "A simulated supplier covers shortages and restores consumed reserve between waves. Each delivery is logged. "
+                      : "Receive additional reserve stock as needed between waves. "
+                    : runMode === "live"
+                      ? "The run stays open after the last order. Submit new orders and receipts in Tote operations. "
+                      : ""}
+                  1× runs in real time. MAX processes events as quickly as
+                  possible. Travel and replenishment delays count in simulated
+                  time at every speed. You can change speed during a run.
+                  {executionMode === "external" &&
+                    " Operator and API confirmations are still required."}
                 </p>
                 <details className="asrs-assumptions">
                   <summary>Motion settings and replenishment rules</summary>
@@ -942,19 +1170,18 @@ export default function AsrsSimulation({
                     ))}
                   </div>
                   <p>
-                    Replenishment starts when total stock in a SKU’s assigned
-                    totes is strictly below its calculated minimum buffer, or a
-                    queued order needs an empty tote. Each depleted tote is
-                    refilled to its own initial assigned quantity. Requests are
-                    coalesced. Refilling retrieves the tote, fills it at its
-                    workstation and returns it to the same slot.
+                    A planned last pick starts preparation. Confirm zero and
+                    remove the empty tote before storing a different tote for
+                    the same SKU. Item 1 uses a compatible slot in the zone.
+                    Item 2 waits for an assigned SKU slot. Partial totes stay in
+                    use.
                   </p>
                   <p>
                     Supply is finite. Opening sample supply equals the selected
                     positive demand; review it in Open run data before Start.
                     Refills transfer that stock into totes; they never create
-                    stock. Negative rows become verified return receipts.
-                    Unassigned demand is logged as unfulfilled. External clients
+                    stock. Negative rows become verified return receipts. Orders
+                    without eligible slots go to human review. External clients
                     can post additional receipts.
                   </p>
                 </details>
@@ -963,6 +1190,7 @@ export default function AsrsSimulation({
                   disabled={
                     !!busy ||
                     !validWarehouse ||
+                    !equipment ||
                     !calendar?.raw_count ||
                     !chosen ||
                     run?.status === "preparing" ||
@@ -980,6 +1208,10 @@ export default function AsrsSimulation({
                           selection: { mode, dates, months },
                           settings,
                           execution_mode: executionMode,
+                          replenishment_strategy: strategy,
+                          zone_modes: equipment!.zone_modes,
+                          run_mode: runMode,
+                          supply_stock: sampleSupply ? undefined : {},
                         }),
                       });
                       selectRun(value.id);
@@ -1013,7 +1245,7 @@ export default function AsrsSimulation({
         !!(
           blockedTasks ||
           state.waiting_for_supply ||
-          state.totals.unfulfilled
+          (state.totals.unfulfilled && !run?.manual_review?.total)
         ) && (
           <div className="asrs-monitor-notice" role="status">
             {blockedTasks
@@ -1024,8 +1256,48 @@ export default function AsrsSimulation({
             . Open run data for details.
           </div>
         )}
+      {!setupOpen &&
+        run?.status === "ready" &&
+        !!run.config.initial_review_lines && (
+          <div className="notice warning" role="status">
+            {count(run.config.initial_review_lines)} of{" "}
+            {count(run.config.input_line_count)} selected order lines will go to
+            human review at Start. These SKUs have no eligible slot.
+          </div>
+        )}
+      {!setupOpen && !!run?.manual_review?.open && (
+        <div className="notice warning" role="status">
+          {run.manual_review.open === 1
+            ? "1 order line needs human review. No equipment task was issued."
+            : `${count(run.manual_review.open)} order lines need human review. No equipment tasks were issued for these lines.`}{" "}
+          {dataOnly ? (
+            <button
+              className="button button-small"
+              onClick={() => {
+                setTab("manual-review");
+                setRows([]);
+                setSku("");
+                setReviewStatus("open");
+                setRefreshReview((n) => n + 1);
+                document.getElementById("review-tabs")?.scrollIntoView();
+              }}
+            >
+              Review orders
+            </button>
+          ) : (
+            <a
+              href={`/?view=asrs-data&run=${encodeURIComponent(id)}&tab=manual-review#review-tabs`}
+              target="_blank"
+              rel="noreferrer"
+            >
+              Review orders
+            </a>
+          )}
+        </div>
+      )}
       {!dataOnly && !setupOpen && configuration && state && (
-        <div className="asrs-live-layout">
+        <>
+          <Utilization key={"utilization-" + id} system="ASRS" runId={id} status={visible ? run.status : "hidden"}>
           <div className="asrs-live-stage">
             <Panel
               title="Live warehouse"
@@ -1087,10 +1359,15 @@ export default function AsrsSimulation({
               )}
             </Panel>
           </div>
+          </Utilization>
           <aside className="asrs-progress-panel" aria-label="Task progress">
             <div className="asrs-progress-heading">
               <h2>Task progress</h2>
-              <span>Real time · 1×</span>
+              <span>
+                {run.config.settings.speed === 1
+                  ? "Real time · 1×"
+                  : "Speed · " + asrsSpeedLabel(run.config.settings.speed)}
+              </span>
             </div>
             <div className="asrs-overall-progress">
               <strong>{percent}%</strong>
@@ -1159,7 +1436,7 @@ export default function AsrsSimulation({
               )}
             </div>
             <p className="asrs-progress-caption">
-              {run.config.warehouse_name} ·{" "}
+              {run.config.warehouse_name} · {strategyLabel(run.config)} ·{" "}
               {run.config.execution_mode === "external"
                 ? "External confirmations"
                 : "Automatic stations"}
@@ -1176,7 +1453,13 @@ export default function AsrsSimulation({
               </a>
             )}
           </aside>
-        </div>
+        </>
+      )}
+      {dataOnly && state && run && (
+        <Utilization key={"utilization-" + id} system="ASRS" runId={id} status={visible ? run.status : "hidden"}/>
+      )}
+      {!setupOpen && run && state?.placements && (
+        <ToteOperations run={run} key={run.id} />
       )}
       {dataOnly && state && (
         <>
@@ -1213,7 +1496,11 @@ export default function AsrsSimulation({
       {dataOnly && run && state && run.config.workflow && (
         <Panel
           title="Work confirmations"
-          subtitle={`${run.config.execution_mode === "external" ? "External equipment" : "Automatic equipment and stations"} · movements and stock changes are confirmed through the integration API.`}
+          subtitle={
+            run.config.execution_mode === "external"
+              ? "Operator or API confirmations"
+              : "Automatic equipment and station confirmations"
+          }
         >
           <p className="asrs-help">
             {run.config.supply_origin}. Supply balances below include subsequent
@@ -1295,6 +1582,7 @@ export default function AsrsSimulation({
             {selectedCrane && (
               <AsrsElevation
                 model={configuration.model}
+                placements={state.placements}
                 crane={selectedCrane}
               />
             )}
@@ -1305,7 +1593,7 @@ export default function AsrsSimulation({
                 { key: "id", label: "Crane" },
                 { key: "stage", label: "Stage" },
                 { key: "sku", label: "SKU" },
-                { key: "load_id", label: "Tote load" },
+                { key: "tote_id", label: "Tote" },
                 { key: "queue", label: "Queued groups" },
                 { key: "pending_refills", label: "Refill requests" },
                 { key: "cycles", label: "Cycles" },
@@ -1324,12 +1612,17 @@ export default function AsrsSimulation({
             <div
               className="management-tabs"
               role="group"
+              id="review-tabs"
               aria-label="Simulation data view"
             >
               {[
                 ["events", "Stock flow"],
                 ["sku-movements", "SKU in / out"],
                 ["orders", "Order lines"],
+                [
+                  "manual-review",
+                  `Human review (${run.manual_review?.open ?? 0})`,
+                ],
                 ["stock", "Tote balances"],
                 ["tasks", "Task confirmations"],
               ].map(([value, label]) => (
@@ -1362,6 +1655,18 @@ export default function AsrsSimulation({
                   placeholder="All SKUs"
                 />
               </Field>
+              {tab === "manual-review" && (
+                <Field label="Handoff status">
+                  <select
+                    value={reviewStatus}
+                    onChange={(e) => setReviewStatus(e.target.value)}
+                  >
+                    <option value="open">Open</option>
+                    <option value="handed_off">Handed off</option>
+                    <option value="">All</option>
+                  </select>
+                </Field>
+              )}
               {ledger && (
                 <>
                   <Field label="Original source row">
@@ -1463,7 +1768,8 @@ export default function AsrsSimulation({
                   rows={stock}
                   columns={[
                     { key: "sku", label: "SKU" },
-                    { key: "id", label: "Tote load" },
+                    ...identityColumns,
+                    { key: "id", label: "Load" },
                     {
                       key: "initial_micro",
                       label: "Initial EA",
@@ -1495,15 +1801,17 @@ export default function AsrsSimulation({
                 <div className="asrs-export">
                   <a
                     className="button button-small"
-                    href={`/api/asrs/runs/${id}/${tab}.csv?${new URLSearchParams({ sku, ...(ledger ? { source_row: sourceRow, ...(tab === "events" ? { kind } : { movement }) } : {}) })}`}
+                    href={`/api/asrs/runs/${id}/${tab}.csv?${new URLSearchParams({ sku, ...(tab === "manual-review" ? { status: reviewStatus } : {}), ...(ledger ? { source_row: sourceRow, ...(tab === "events" ? { kind } : { movement }) } : {}) })}`}
                   >
                     <Download size={16} aria-hidden="true" />
                     Export{" "}
-                    {tab === "events"
-                      ? "stock flow"
-                      : tab === "sku-movements"
-                        ? "SKU in / out"
-                        : "order lines"}{" "}
+                    {tab === "manual-review"
+                      ? "human review"
+                      : tab === "events"
+                        ? "stock flow"
+                        : tab === "sku-movements"
+                          ? "SKU in / out"
+                          : "order lines"}{" "}
                     CSV
                   </a>
                   <span>
@@ -1511,7 +1819,96 @@ export default function AsrsSimulation({
                     view.
                   </span>
                 </div>
-                {tab === "tasks" ? (
+                {tab === "manual-review" ? (
+                  <>
+                    <p className="asrs-help">
+                      These order lines have no eligible slot. Record who will
+                      process each line or enter the external work reference.
+                      The line stays unfulfilled in the simulation and the stock
+                      balance stays unchanged.
+                    </p>
+                    <Table
+                      label="Human review"
+                      empty="No matching order lines need review."
+                      rows={rows}
+                      columns={[
+                        { key: "source_row", label: "Row" },
+                        { key: "order_reference", label: "Order" },
+                        { key: "date", label: "Order date" },
+                        { key: "store", label: "Store" },
+                        { key: "sku", label: "SKU" },
+                        {
+                          key: "quantity_micro",
+                          label: "EA",
+                          render: (v) => ea(v),
+                        },
+                        { key: "reason", label: "Why it needs review" },
+                        {
+                          key: "status",
+                          label: "Handoff",
+                          render: (v, r) =>
+                            v === "open" ? (
+                              <form
+                                key={r.review_id}
+                                onSubmit={(e) => {
+                                  e.preventDefault();
+                                  const reason = new FormData(
+                                    e.currentTarget,
+                                  ).get("reason");
+                                  void execute(
+                                    "Recording handoff",
+                                    async () => {
+                                      await api(
+                                        `/api/asrs/runs/${id}/manual-review`,
+                                        {
+                                          method: "POST",
+                                          body: JSON.stringify({
+                                            source_row: r.source_row,
+                                            reason,
+                                            request_id: crypto.randomUUID(),
+                                          }),
+                                        },
+                                      );
+                                      setRun(
+                                        await api(
+                                          `/api/asrs/runs/${id}/snapshot`,
+                                        ),
+                                      );
+                                      setRefreshReview((n) => n + 1);
+                                    },
+                                  );
+                                }}
+                              >
+                                <input
+                                  name="reason"
+                                  aria-label={
+                                    "Assignee or reference for row " +
+                                    r.source_row
+                                  }
+                                  required
+                                  maxLength={500}
+                                  placeholder="Person or reference"
+                                />
+                                <button
+                                  className="button button-small"
+                                  disabled={!!busy}
+                                >
+                                  Record handoff
+                                </button>
+                              </form>
+                            ) : (
+                              <span>
+                                Handed off · {r.note}
+                                <br />
+                                {r.handed_off_by} · {r.handed_off_at}
+                              </span>
+                            ),
+                        },
+                        { key: "review_id", label: "Review ID" },
+                      ]}
+                    />
+                  </>
+                ) : tab === "tasks" ? (
                   <Table
                     label="Task confirmation history"
                     rows={rows}
@@ -1615,7 +2012,7 @@ export default function AsrsSimulation({
                           label: "Tote · before → after EA",
                           render: (v, r) => (
                             <span>
-                              {v || "Receiving"}
+                              {r.tote_id || v || "Receiving"}
                               {r.tote_before_micro != null && (
                                 <>
                                   <br />
@@ -1641,6 +2038,7 @@ export default function AsrsSimulation({
                         render: (v) => v.replace("T", " "),
                       },
                       { key: "kind", label: "Movement" },
+                      ...identityColumns,
                       { key: "sku", label: "SKU" },
                       {
                         key: "quantity_micro",
@@ -1746,7 +2144,14 @@ export default function AsrsSimulation({
 
 function TaskProgress({ task }: { task: Row }) {
   const labels: Record<string, string> = {
-    travelling_to_pickup: "Retrieving tote",
+    awaiting_replacement: "Pack replacement",
+    awaiting_empty_removal: "Confirm empty removal",
+    travelling_to_pickup:
+      task.load_id && task.kind === "refill"
+        ? "Going to receiving"
+        : task.mode === "manual"
+          ? "Walking to pick face"
+          : "Retrieving tote",
     awaiting_pickup_confirmation: "Confirming pickup",
     travelling_to_station: "Moving to station",
     awaiting_station_arrival_confirmation: "Confirming arrival",
@@ -1768,16 +2173,24 @@ function TaskProgress({ task }: { task: Row }) {
         ? 1
         : state === "awaiting_verification"
           ? 2
-          : state === "returning" || state === "awaiting_return_confirmation"
+          : state === "returning" ||
+              state === "awaiting_return_confirmation" ||
+              state === "awaiting_empty_removal"
             ? 4
             : 3;
-  const steps = [
-    "Retrieve",
-    "Station",
-    "Verify",
-    task.kind === "refill" ? "Refill" : "Pick",
-    "Return",
-  ];
+  const empty = state === "awaiting_empty_removal";
+  const steps =
+    task.load_id && task.kind === "refill"
+      ? ["Receiving", "Check ID", "Pack", "Move", "Put away"]
+      : task.mode === "manual"
+        ? ["Walk", "Slot", "Verify", "Pick", empty ? "Remove" : "Confirm"]
+        : [
+            "Retrieve",
+            "Station",
+            "Verify",
+            task.kind === "refill" ? "Refill" : "Pick",
+            empty ? "Remove" : "Return",
+          ];
   return (
     <article
       className={`asrs-task-card ${task.state === "blocked" ? "blocked" : ""}`}
@@ -1786,12 +2199,16 @@ function TaskProgress({ task }: { task: Row }) {
       <div>
         <strong>{task.station_id}</strong>
         <span>
-          {task.kind === "refill" ? "Refill" : "Pick"} ·{" "}
-          {ea(task.requested_micro)} EA
+          {task.kind === "refill"
+            ? task.load_id
+              ? "Replace"
+              : "Refill"
+            : "Pick"}{" "}
+          · {ea(task.requested_micro)} EA
         </span>
       </div>
       <p>
-        {task.sku}
+        {task.sku} {task.load_id && " · " + task.tote_id}
         <span>{labels[task.state] ?? task.state.replaceAll("_", " ")}</span>
       </p>
       <ol aria-label={`${task.station_id} task steps`}>
@@ -1842,13 +2259,17 @@ function AsrsPlan({
           ))}
         {state.cranes.map((c: Row) => (
           <g key={c.id}>
-            <line
-              x1={-1}
-              x2={c.home[0]}
-              y1={c.home[1]}
-              y2={c.home[1]}
-              className={selected === c.id ? "asrs-rail selected" : "asrs-rail"}
-            />
+            {!c.manual && (
+              <line
+                x1={-1}
+                x2={c.home[0]}
+                y1={c.home[1]}
+                y2={c.home[1]}
+                className={
+                  selected === c.id ? "asrs-rail selected" : "asrs-rail"
+                }
+              />
+            )}
             <circle
               cx={c.position[0]}
               cy={c.position[1]}
@@ -1868,8 +2289,23 @@ function AsrsPlan({
     </div>
   );
 }
-function AsrsElevation({ model, crane }: { model: AsrsModel; crane: Row }) {
-  const loads = model.loads.filter((l) => l.crane === crane.id),
+function AsrsElevation({
+  model,
+  crane,
+  placements,
+}: {
+  model: AsrsModel;
+  crane: Row;
+  placements?: [number | null, string, boolean][];
+}) {
+  const loads = model.loads.flatMap((l, i) => {
+      if (!placements || !model.putaway) return l.crane === crane.id ? [l] : [];
+      const [index, , placed] = placements[i],
+        slot = index === null ? null : model.putaway.slots[index];
+      return placed && slot && slot.crane === crane.id
+        ? [{ ...l, position: slot.position }]
+        : [];
+    }),
     maxX = Math.max(crane.home[0], ...loads.map((l) => l.position[0])) + 2,
     minX = Math.min(-2, ...loads.map((l) => l.position[0] - 1)),
     height = Math.max(4, ...loads.map((l) => l.position[2] + 1));

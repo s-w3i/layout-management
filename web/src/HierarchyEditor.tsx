@@ -57,13 +57,17 @@ export function HierarchyEditor({
     [definitions, attributes],
   );
   const initial = initialLevels(project, suggestion.levels);
-  const reset = () => setDraft(initial);
+  const [positiveOnly, setPositiveOnly] = useState(false);
+  const reset = () => {
+    setDraft(initial);
+    setPositiveOnly(!!project.positive_child_flags);
+  };
   const levels = draft ?? [];
   const active = levels.filter((g) => g.length);
   const unused = definitions
     .map((d) => d.key as string)
     .filter((k) => !levels.flat().includes(k));
-  const planned = withHierarchy(project, levels);
+  const planned = withHierarchy(project, levels, positiveOnly);
   const issues = hierarchyErrors(planned);
   const branches = useMemo(
     () =>
@@ -259,6 +263,20 @@ export function HierarchyEditor({
                   </div>
                   {levels.map(dropArea)}
                   {dropArea(unused, -1)}
+                  {active.length > 1 && (
+                    <label className="checkbox-row">
+                      <input
+                        type="checkbox"
+                        checked={positiveOnly}
+                        onChange={(event) =>
+                          setPositiveOnly(event.target.checked)
+                        }
+                      />
+                      Save only Yes for child levels. Applying clears existing
+                      child No values. Unset means No after inheritance.
+                      Keep Level 1 explicit on each zone.
+                    </label>
+                  )}
                   <p>
                     Unassigned attributes are disabled when you apply. Saved
                     location values are kept.
@@ -384,8 +402,9 @@ export function HierarchyEditor({
                   <h3>Before applying</h3>
                   <p>
                     Apply saves the hierarchy and clears the current layout
-                    result. It does not assign locations. Use Assign attributes to configure
-                    each branch. An unset value cannot match Yes or No.
+                    result. Locations inherit their parent’s values. An unset
+                    location flag defaults to No. Use Assign attributes to
+                    configure locations for SKUs that require Yes.
                   </p>
                   {hasRacks && uncovered.length > 0 && (
                     <p className="hierarchy-warning" role="status">

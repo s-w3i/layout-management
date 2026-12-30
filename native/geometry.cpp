@@ -45,6 +45,7 @@ static void read_hierarchy(Geometry &g) {
   }
   if (!active.empty())
     throw std::runtime_error("Missing hierarchy level for " + *active.begin());
+  const bool positive_children = flag(g.project, "positive_child_flags");
   for (const auto &[path, local] : g.local.items()) {
     const auto slash = path.rfind('/');
     auto parent = slash == std::string::npos
@@ -63,15 +64,24 @@ static void read_hierarchy(Geometry &g) {
       for (const auto &key : group)
         if (!gap.empty() && local.contains(key))
           throw std::runtime_error(path + " needs " + gap + " before " + key);
-      for (const auto &key : group)
-        if (gap.empty() && !parent.contains(key) && !local.contains(key))
-          gap = key;
+      // A positive-only child level can be skipped. The zone group must
+      // still be explicit before a descendant stores any child flags.
+      if (!positive_children || &group == &g.hierarchy.front())
+        for (const auto &key : group)
+          if (gap.empty() && !parent.contains(key) && !local.contains(key))
+            gap = key;
     }
   }
 }
 
 Geometry geometry(json project) {
   Geometry g;
+  // Imported grids can contain obsolete simulation settings.
+  if (project.is_object()) {
+    project.erase("replenishment_zones");
+    project.erase("replenishment_strategy");
+    project.erase("zone_modes");
+  }
   g.project = project;
   if (!project.contains("grid") || !project["grid"].is_object())
     throw std::runtime_error("Import or create a warehouse grid first");

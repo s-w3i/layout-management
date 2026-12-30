@@ -33,6 +33,7 @@ const tabs = [
   "Integration",
 ];
 export default function DataManagement({
+  unassignedLoads,
   workspaceId,
   workspaceName,
   save,
@@ -40,6 +41,7 @@ export default function DataManagement({
   useOrders,
   useAttributes,
 }: {
+  unassignedLoads: number;
   workspaceId: string;
   workspaceName: string;
   save: () => Promise<number>;
@@ -1635,10 +1637,14 @@ export default function DataManagement({
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
+                    const allowManualReview = new FormData(e.currentTarget).has(
+                      "allow_manual_review",
+                    );
                     void run("Publish warehouse release", async () => {
                       const revision = await save();
                       await post(`${warehousePath}/publish`, {
                         name: releaseName,
+                        allow_manual_review: allowManualReview,
                         expected_revision: revision,
                       });
                       setReleaseName("");
@@ -1655,6 +1661,18 @@ export default function DataManagement({
                       />
                     </Field>
                   </div>
+                  {unassignedLoads > 0 && (
+                    <label
+                      className="notice warning"
+                      key={workspaceId + ":" + unassignedLoads}
+                    >
+                      <input type="checkbox" name="allow_manual_review" required />
+                      Publish with {count(unassignedLoads)} unassigned{" "}
+                      {unassignedLoads === 1 ? "load" : "loads"}. The simulation
+                      will send order lines for SKUs without an eligible slot to
+                      human review.
+                    </label>
+                  )}
                   <button
                     className="button primary"
                     disabled={!registered}

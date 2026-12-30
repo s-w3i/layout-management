@@ -323,17 +323,21 @@ export default function Layout3D({
           for (const mesh of Object.values(meshes)) scene.add(mesh);
           craneMeshes.set(c.id, meshes);
         }
-        const interpolate = live.running && !reduced.matches;
+        const interpolate =
+          live.running && live.speed !== "max" && !reduced.matches;
         const at =
           c.phase && interpolate
             ? Math.min(
                 c.phase.end,
-                live.now + (performance.now() - live.received_at) / 1000,
+                live.now +
+                  ((performance.now() - live.received_at) * (live.speed ?? 1)) /
+                    1000,
               )
             : live.now;
         const pos = c.phase
           ? phasePosition(c.phase, at, live.axes)
           : c.position;
+        meshes.mast.visible = !c.manual;
         meshes.mast.position.set(pos[0], maxHeight / 2, -c.home[1]);
         meshes.mast.scale.set(0.08, maxHeight, 0.08);
         meshes.carriage.position.set(pos[0], pos[2], -pos[1]);
@@ -345,13 +349,17 @@ export default function Layout3D({
       }
       if (loadMesh && live !== lastLive) {
         view.loads.forEach((load, index) => {
-          matrix.position.set(load.x, load.z + 0.02, -load.y);
+          const holder = live.placements?.[load.id];
+          const slot = holder && live.slots[holder[0]];
+          const [x, y, z] = slot?.position ?? [load.x, load.y, load.z];
+          matrix.position.set(x, z + 0.02, -y);
           matrix.scale.set(
             Math.max(0.01, load.width - 0.065),
             Math.max(0.01, load.height - 0.11),
             Math.max(0.01, load.depth - 0.08),
           );
-          if (carried.has(load.id)) matrix.scale.set(0, 0, 0);
+          if (carried.has(load.id) || (holder && !holder[2]))
+            matrix.scale.set(0, 0, 0);
           matrix.updateMatrix();
           loadMesh.setMatrixAt(index, matrix.matrix);
           loadMesh.setColorAt(

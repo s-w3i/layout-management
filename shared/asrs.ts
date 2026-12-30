@@ -1,3 +1,5 @@
+import { rejectionReason, SlottingReview } from "./slottingReview.js";
+import type { PutawayPlan, ToteSpec } from "./putaway.js";
 import type { Row } from "./model.js";
 import { validDate } from "./dates.js";
 import { scaledQuantity } from "./inventory.js";
@@ -19,6 +21,11 @@ export interface Axis {
   speed: number;
   acceleration: number;
 }
+export const asrsSpeeds = [1, 2, 5, 10, 50, 100, "max"] as const;
+export type AsrsSpeed = (typeof asrsSpeeds)[number];
+export function asrsSpeedLabel(speed: AsrsSpeed) {
+  return speed === "max" ? "MAX" : speed + "×";
+}
 export interface AsrsSettings {
   axes: [Axis, Axis, Axis];
   picking_seconds: number;
@@ -26,7 +33,7 @@ export interface AsrsSettings {
   replacement_seconds: number;
   replenishment_lead_seconds: number;
   workstation_height_m: number;
-  speed: 1;
+  speed: AsrsSpeed;
   skip_idle: false;
 }
 export const defaultAsrsSettings: AsrsSettings = {
@@ -44,6 +51,7 @@ export const defaultAsrsSettings: AsrsSettings = {
   skip_idle: false,
 };
 export interface AsrsLoad {
+  spec?: ToteSpec;
   id: string;
   sku: string;
   address: string;
@@ -53,8 +61,16 @@ export interface AsrsLoad {
   initial: number;
 }
 export interface AsrsModel {
+  reviewReasons?: Record<string, string>;
+  putaway?: PutawayPlan;
   loads: AsrsLoad[];
-  cranes: { id: string; workstation: string; home: Vec3; rows: number[] }[];
+  cranes: {
+    manual?: boolean;
+    id: string;
+    workstation: string;
+    home: Vec3;
+    rows: number[];
+  }[];
   buffers: Record<string, number>;
   warnings: string[];
 }
@@ -69,6 +85,7 @@ export interface SimulationOrder {
   order_reference: string;
 }
 export interface AsrsPhase {
+  walking?: boolean;
   start: number;
   end: number;
   origin: Vec3;
@@ -155,10 +172,10 @@ export function asrsSettings(value: Row = {}): AsrsSettings {
       settings[key] < 0
     )
       throw new Error(`${key} must be a finite nonnegative number`);
-  if (settings.speed !== 1 || settings.skip_idle !== false)
-    throw new Error(
-      "Simulation runs in real time at 1×; fast-forward and idle skipping are unavailable",
-    );
+  if (!asrsSpeeds.includes(settings.speed))
+    throw new Error("Choose a simulation speed of 1, 2, 5, 10, 50, 100 or max");
+  if (settings.skip_idle !== false)
+    throw new Error("Separate idle skipping is unavailable");
   return settings;
 }
 export function axisDuration(distance: number, axis: Axis): number {
@@ -187,6 +204,21 @@ export function phasePosition(
   now: number,
   axes: AsrsSettings["axes"],
 ): Vec3 {
+  if (phase.walking) {
+    const [x, y, z] = phase.origin,
+      [tx, ty, tz] = phase.target;
+    const start = phase.start,
+      end = phase.end;
+    if (now >= end) return phase.target;
+    const progress = Math.max(0, (now - start) / (end - start));
+    const dx = Math.abs(tx - x),
+      distance = progress * (dx + Math.abs(ty - y));
+    return [
+      x + Math.sign(tx - x) * Math.min(distance, dx),
+      y + Math.sign(ty - y) * Math.max(0, distance - dx),
+      z + (tz - z) * progress,
+    ];
+  }
   return phase.origin.map(
     (a, i) =>
       a +
@@ -261,10 +293,13 @@ export function buildAsrsModel(
   const occupied = new Set<string>(),
     ids = new Set<string>(),
     loads: AsrsLoad[] = [],
-    warnings: string[] = [];
-  let unverified = 0;
+    review = new SlottingReview();
   for (const row of release.slotting.assignments ?? []) {
-    if (row.assignment_status !== "ASSIGNED") continue;
+    const reason = rejectionReason(row);
+    if (reason) {
+      review.exclude(String(row.sku), reason);
+      continue;
+    }
     if (
       row.handling_unit_type !== "Tote" ||
       row.occupied_slot_count !== 1 ||
@@ -277,7 +312,6 @@ export function buildAsrsModel(
       throw new Error(
         `${row.inventory_load_id}: incompatible physical assignment`,
       );
-    if (row.physical_data_status !== "COMPLETE") unverified++;
     const key = `${row.rack_id}/${row.storage_level}/${row.storage_slot}`,
       slot = slots.get(key),
       rack = racks.get(row.rack_id);
@@ -316,8 +350,8 @@ export function buildAsrsModel(
       initial,
     });
   }
-  if (!loads.length)
-    throw new Error("Published warehouse has no assigned totes");
+  if (!loads.length && !release.slotting.assignments?.length)
+    throw new Error("Published warehouse has no inventory loads");
   const buffers: Record<string, number> = Object.create(null);
   const stock = new Map<string, Row>(
     (release.planning_inputs?.stock ?? []).map((s: Row) => [String(s.sku), s]),
@@ -333,9 +367,5 @@ export function buildAsrsModel(
       if (buffers[load.sku] < 0)
         throw new Error(`${load.sku}: buffer stock cannot be negative`);
     }
-  if (unverified)
-    warnings.push(
-      `${unverified} assigned totes have incomplete physical data; physical fit remains unverified.`,
-    );
-  return { loads, cranes, buffers, warnings };
+  return { loads, cranes, buffers, ...review.summary(loads) };
 }

@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -77,6 +78,32 @@ test("HTTP workflow imports, analyzes, sizes, generates, compares and restores p
     layout: Row = {},
     reference: Row = {};
   const p = project(3, 3, 2);
+  await t.test("AMR deletion targets only a finished run with a matching saved ID", async () => {
+    const dir = join(isolated, "amr");
+    const fixture = async (state: string, savedId?: string) => {
+      const id = randomUUID();
+      await mkdir(join(dir, id, "results"), { recursive: true });
+      await writeFile(join(dir, id, "results", "telemetry.jsonl"), "test");
+      await writeFile(join(dir, id, "summary.json"), JSON.stringify({
+        id: savedId ?? id, state, created: new Date().toISOString(), summary: { at: 30 },
+      }));
+      return id;
+    };
+    const finished = await fixture("completed");
+    const retained = await fixture("stopped");
+    const active = await fixture("running");
+    const mismatched = await fixture("completed", finished);
+    const remove = (id: string) => fetch(base + "/api/amr/runs/" + id, { method: "DELETE" });
+    assert.equal((await remove(active)).status, 409);
+    assert.equal((await remove(mismatched)).status, 404);
+    assert.equal((await remove("example-orders")).status, 400);
+    assert.equal((await remove(finished + "/results")).status, 400);
+    assert.equal((await remove(finished)).status, 200);
+    assert.equal((await remove(finished)).status, 404);
+    assert.deepEqual((await readdir(dir)).sort(), [retained, active, mismatched].sort());
+    assert.deepEqual(await readdir(join(dir, retained, "results")), ["telemetry.jsonl"]);
+    assert.ok(!(await request("/api/amr/utilization/runs")).some((r: Row) => r.id === finished));
+  });
   await t.test("loopback origin and command boundaries", async () => {
     assert.equal((await request("/api/health")).engine, "C++20");
     assert.equal(

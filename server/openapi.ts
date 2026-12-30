@@ -650,7 +650,14 @@ const taskIdentity = {
 };
 const taskRequest = (extra: Record<string, unknown>, required: string[]) => ({
   type: "object",
-  properties: { ...taskIdentity, ...extra },
+  properties: {
+    ...taskIdentity,
+    slot_id: {
+      type: "string",
+      description: "Required on all tasks with a tracked slot",
+    },
+    ...extra,
+  },
   required: [...Object.keys(taskIdentity), ...required],
 });
 asrsSchema.AsrsMovementConfirmation = taskRequest(
@@ -693,6 +700,57 @@ asrsSchema.AsrsRefillConfirmation = taskRequest(
     "resulting_quantity",
   ],
 );
+asrsSchema.AsrsEmpty = taskRequest({ observed_quantity: quantityText }, [
+  "observed_quantity",
+  "slot_id",
+]);
+asrsSchema.AsrsReplacement = taskRequest(
+  {
+    previous_tote_id: string,
+    lot: string,
+    gross_weight_kg: { type: "number", exclusiveMinimum: 0 },
+    source_position_id: string,
+    expected_source_revision: { type: "integer", minimum: 1 },
+    added_quantity: quantityText,
+  },
+  [
+    "previous_tote_id",
+    "lot",
+    "gross_weight_kg",
+    "slot_id",
+    "source_position_id",
+    "expected_source_revision",
+    "added_quantity",
+  ],
+);
+asrsSchema.AsrsManualHandoff = {
+  type: "object",
+  required: ["request_id", "reason", "source_row"],
+  properties: {
+    request_id: taskIdentity.request_id,
+    reason: taskIdentity.reason,
+    source_row: { type: "integer", minimum: 1 },
+  },
+};
+asrsSchema.AsrsLiveOrder = {
+  type: "object",
+  properties: {
+    request_id: taskIdentity.request_id,
+    reason: taskIdentity.reason,
+    store: string,
+    sku: string,
+    quantity: quantityText,
+    order_reference: string,
+  },
+  required: [
+    "request_id",
+    "reason",
+    "store",
+    "sku",
+    "quantity",
+    "order_reference",
+  ],
+};
 asrsSchema.AsrsException = taskRequest({ code: string }, ["code"]);
 asrsSchema.AsrsExceptionResolution = taskRequest(
   {
@@ -721,6 +779,7 @@ asrsSchema.AsrsReceipt = {
     sku: string,
     quantity: quantityText,
     source_reference: string,
+    lot: string,
     source_position_id: string,
     expected_source_revision: { type: "integer", minimum: 1 },
     kind: { enum: ["receipt", "return"] },
@@ -741,6 +800,13 @@ asrsSchema.AsrsTask = {
     id: string,
     station_id: string,
     tote_id: string,
+    previous_tote_id: string,
+    slot_id: string,
+    load_id: string,
+    zone_id: string,
+    lot: string,
+    location_rule: string,
+    mode: string,
     sku: string,
     kind: { enum: ["pick", "refill"] },
     state: string,
@@ -797,6 +863,10 @@ for (const [path, summary] of [
   ],
   ["stock", "Read tote and finite supply stock; optional sku filter"],
   [
+    "manual-review",
+    "Human review queue for unslotted order lines. Filter by sku and status (open or handed_off), paginate using after and limit.",
+  ],
+  [
     "orders",
     "Read source order fulfillment; filters: after, limit, sku, status, date",
   ],
@@ -815,6 +885,22 @@ openapi.paths[`${asrsPrefix}/stations/{stationId}/task`] = {
   ]),
 };
 for (const [path, schema, summary] of [
+  [
+    "manual-review",
+    "AsrsManualHandoff",
+    "Record a handoff to a person without posting stock or completing an order",
+  ],
+  ["confirm-empty", "AsrsEmpty", "Confirm zero and divert empty to collection"],
+  [
+    "confirm-replacement",
+    "AsrsReplacement",
+    "Verify the replacement ID, lot, weight and reserved supply",
+  ],
+  [
+    "orders",
+    "AsrsLiveOrder",
+    "Submit one new order to a live or repeating run",
+  ],
   [
     "confirm-movement",
     "AsrsMovementConfirmation",
@@ -851,15 +937,20 @@ for (const [path, schema, summary] of [
     "Record incoming supply or a verified source return",
   ],
 ]) {
-  const receipt = path === "receipts";
-  openapi.paths[
-    receipt ? `${asrsPrefix}/receipts` : `${asrsPrefix}/tasks/{taskId}/${path}`
-  ] = {
+  const receipt =
+    path === "receipts" || path === "orders" || path === "manual-review";
+  const endpoint = receipt
+    ? `${asrsPrefix}/${path}`
+    : `${asrsPrefix}/tasks/{taskId}/${path}`;
+  openapi.paths[endpoint] = {
+    ...openapi.paths[endpoint],
     post: {
       summary: `${summary} (operate key required)`,
       security: [{ bearerAuth: [] }],
       description:
-        "Run must be running. Actor derives from the API key. Retry an identical request with the same request_id for the original committed result, even after the run ends. A changed body or stale revision returns 409. All quantities are exact base units. Simulated and external clients use the same transaction handler.",
+        path === "manual-review"
+          ? "Record the operator or external work reference in reason. Allowed after a run ends. Retry the identical body with the same request_id."
+          : "Run must be running. Actor derives from the API key. Retry an identical request with the same request_id for the original committed result, even after the run ends. A changed body or stale revision returns 409. All quantities are exact base units. Simulated and external clients use the same transaction handler.",
       parameters: [pathId("runId"), ...(receipt ? [] : [pathId("taskId")])],
       requestBody: {
         required: true,

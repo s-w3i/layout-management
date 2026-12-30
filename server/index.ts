@@ -7,6 +7,7 @@ import { randomUUID, createHash } from "node:crypto";
 import { Storage } from "./storage.js";
 import { management } from "./management.js";
 import { AmrSimulation } from "./amr.js";
+import { exportUtilization } from "./utilization-export.js";
 import { AsrsApi } from "./asrs.js";
 import { createReadStream, createWriteStream } from "node:fs";
 import { readFile, mkdir, stat, unlink } from "node:fs/promises";
@@ -22,6 +23,7 @@ import {
   attributeRows,
   compareLayouts,
   mergeRows,
+  planningWorkspace,
   type Row,
 } from "../shared/model.js";
 
@@ -297,6 +299,15 @@ const server = createServer(async (req, res) => {
       else if (route === "GET /api/amr/profile") send(res, 200, amr.profile);
       else if (route === "GET /api/amr/layouts") send(res,200,await storage.call("listAmrLayouts"));
       else if (route === "POST /api/amr/command") send(res,200,await amr.command(await body(req,4096)));
+      else if (route === "GET /api/amr/utilization/runs")
+        send(res, 200, await amr.utilizationRuns(url.searchParams.get("workspaceId") ?? ""));
+      else if (req.method === "DELETE" && url.pathname.startsWith("/api/amr/runs/"))
+        send(res, 200, await amr.deleteRun(url.pathname.slice("/api/amr/runs/".length)));
+      else if (route === "GET /api/amr/utilization" || route === "GET /api/amr/utilization.csv") {
+        const id = safeId(url.searchParams.get("id") ?? "");
+        if (route.endsWith(".csv")) await exportUtilization(res, "AMR", id, after => amr.utilization(id, after));
+        else send(res, 200, await amr.utilization(id, Number(url.searchParams.get("after") ?? 0)));
+      }
       else if (route === "GET /api/amr/run") send(res, 200, await amr.status());
       else if (route === "POST /api/amr/run") {
         const request = await body(req, 4096);
@@ -394,7 +405,7 @@ const server = createServer(async (req, res) => {
       return;
     }
     if (req.method === "POST" && url.pathname === "/api/export-workspace") {
-      const state = await body(req);
+      const state = planningWorkspace(await body(req));
       if (state.orders?.id)
         state.orders_data = await ordersAsset(String(state.orders.id));
       if (state.reference?.id)
@@ -405,7 +416,7 @@ const server = createServer(async (req, res) => {
       return;
     }
     if (req.method === "POST" && url.pathname === "/api/engine") {
-      const request = await body(req);
+      const request = planningWorkspace(await body(req));
       const command = String(request.command ?? "generate");
       if (
         ![

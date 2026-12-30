@@ -102,9 +102,13 @@ export function planEdit(
           continue;
         }
       }
-      if (values[k] === v) continue;
-      if (v === undefined) delete values[k];
-      else values[k] = v;
+      const value =
+        project.positive_child_flags && child && keys.has(k) && v === false
+          ? undefined
+          : v;
+      if (values[k] === value) continue;
+      if (value === undefined) delete values[k];
+      else values[k] = value;
       changed.add(path);
     }
     if (changed.has(path)) {
@@ -113,6 +117,7 @@ export function planEdit(
         // Release it when the rack is repurposed manually.
         delete values.__allocation_class;
         for (const group of levels) {
+          if (project.positive_child_flags && group !== levels[0]) continue;
           const present = group.filter(
             (k) => Object.hasOwn(values, k) || Object.hasOwn(inherited, k),
           );
@@ -126,7 +131,8 @@ export function planEdit(
             );
         }
       }
-      local[path] = values;
+      if (Object.keys(values).length) local[path] = values;
+      else delete local[path];
     }
   }
   const draft: Row = { ...project, location_attributes: local };
@@ -205,6 +211,7 @@ export function gridPlan(
     ]),
   );
   const keys = levels.flat();
+  const childKeys = levels.slice(1).flat();
   const prefixes = levels.map((_, i) => levels.slice(0, i + 1).flat());
   const storage = project.storage_layout ?? {};
   const shelfCount = storage.levels_per_rack ?? 3,
@@ -241,23 +248,26 @@ export function gridPlan(
     stock,
     project,
     geometry,
-    (r, path, attrs, shelf, slot) => {
-      const id = keyFor(keys, attrs);
-      if (id.includes("?")) incomplete.add(r.id);
-      else {
-        const group = positions.get(id) ?? [];
-        group.push({ rack: r.id, level: shelf, slot, attrs });
-        positions.set(id, group);
-      }
-      // A rack with only a parent rule still contributes to that parent.
+    (r, path, attrs, shelf, slot, id) => {
+      // Count default No values for capacity, but keep blanks editable
+      // for Find space and Auto suggest.
+      const configured =
+        project.positive_child_flags &&
+        !missingZones.has(r.id) &&
+        childKeys.some((k) => attrs[k] !== undefined)
+          ? id
+          : keyFor(keys, attrs);
+      if (configured.includes("?")) incomplete.add(r.id);
+      const group = positions.get(id) ?? [];
+      group.push({ rack: r.id, level: shelf, slot, attrs });
+      positions.set(id, group);
       for (const prefix of prefixes) {
         const key = id.slice(0, prefix.length);
-        if (key.includes("?")) break;
         const ids = matches.get(key) ?? new Set<string>();
         ids.add(r.id);
         matches.set(key, ids);
       }
-      valuesByRack.get(r.id)!.set(id, attrs);
+      valuesByRack.get(r.id)!.set(configured, attrs);
       cells.set(r.id, (cells.get(r.id) ?? 0) + 1);
       const level = path.slice(0, path.lastIndexOf("/"));
       paths.set(level, (paths.get(level) ?? 0) + 1);
@@ -406,6 +416,7 @@ export function gridPlan(
   }
   return {
     itemsByBranch: demand.groups,
+    positiveChildFlags: !!project.positive_child_flags,
     unassigned,
     assigned,
     mixedRacks,
@@ -448,7 +459,15 @@ export function levelChoices(
     .slice(0, depth + 1)
     .flat()
     .filter((k) => !editable.includes(k));
-  const prefixes = new Set(profiles.map((p) => keyFor(fixed, p)));
+  const prefixes = new Set(
+    profiles.map((p) => {
+      if (!plan.positiveChildFlags) return keyFor(fixed, p);
+      const effective = { ...p };
+      for (const k of fixed)
+        if (!plan.levels[0].includes(k)) effective[k] ??= false;
+      return keyFor(fixed, effective);
+    }),
+  );
   const pending = [...prefixes].some((prefix) => prefix.includes("?"));
   const choices = new Map<
     string,
@@ -549,7 +568,13 @@ export function gridOverlay(plan: GridPlan, mode: string): GridOverlay {
   }
   for (const r of plan.racks) {
     const names = new Set<string>();
-    for (const attrs of plan.valuesByRack.get(r.id)!.values()) {
+    for (const [id, raw] of plan.valuesByRack.get(r.id)!) {
+      const attrs =
+        plan.positiveChildFlags && !id.includes("?")
+          ? Object.fromEntries(
+              plan.levels.flat().map((k) => [k, raw[k] ?? false]),
+            )
+          : raw;
       const missing = groups.some((g) => g.some((k) => attrs[k] === undefined));
       names.add(
         missing

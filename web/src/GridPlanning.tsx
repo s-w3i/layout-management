@@ -680,9 +680,16 @@ function RuleEditor({
   const parents = paths.map((p) => parentValues(project, p)),
     effective = paths.map((p) => locationProfile(project, p));
   // An unapplied choice at this location already constrains the next level.
-  const proposedProfiles = reviewing
+  const draftProfiles = reviewing
     ? effective
     : effective.map((v) => ({ ...v, ...patch }));
+  const proposedProfiles = plan.positiveChildFlags
+    ? draftProfiles.map((profile) => {
+        const resolved = { ...profile };
+        for (const k of levels.slice(1).flat()) resolved[k] ??= false;
+        return resolved;
+      })
+    : draftProfiles;
   const inherited = [...levels.flat(), "oversize_capable"].filter((k) =>
     parents.some((p) => Object.hasOwn(p, k)),
   );
@@ -765,7 +772,7 @@ function RuleEditor({
       );
     const current = editable.map((k) => [
       labels.get(k) ?? k,
-      summary(proposedProfiles.map((v) => v[k])),
+      summary(draftProfiles.map((v) => v[k] ?? "No (default)")),
     ]);
     return (
       <div key={depth} className={child ? "review-level" : undefined}>
@@ -820,7 +827,9 @@ function RuleEditor({
                 >
                   <span>
                     {binary
-                      ? show(b.values[editable[0]])
+                      ? plan.positiveChildFlags && !b.values[editable[0]]
+                        ? "No (unset)"
+                        : show(b.values[editable[0]])
                       : branchLabel(editable, b.values, labels)}
                     {id === proposed && <small> · Highlighted</small>}
                   </span>
@@ -975,7 +984,14 @@ function RuleEditor({
               ))}
             </select>
           </Field>
-          <p>Current · {summary(effective.map((v) => v[key]))}</p>
+          <p>
+            Current ·{" "}
+            {summary(
+              effective.map(
+                (v) => v[key] ?? (boolean ? "No (default)" : undefined),
+              ),
+            )}
+          </p>
           {!locked && (
             <Field label="Local value">
               {boolean ? (
@@ -1382,7 +1398,8 @@ function readiness(
     add(
       2,
       "parents",
-      count(plan.missingZones.size) + " racks need zone rules",
+      count(plan.missingZones.size) +
+        " racks use default No for unset zone flags",
       plan.missingZones,
     );
   const children = new Set(
@@ -1401,7 +1418,7 @@ function readiness(
     add(
       2,
       "children",
-      count(children.size) + " racks with unassigned slots",
+      count(children.size) + " racks use default No for unset child flags",
       children,
     );
   if (stockValid)

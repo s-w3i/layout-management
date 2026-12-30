@@ -911,7 +911,7 @@ export default function App() {
             </span>
             <span>
               <strong>ASRS simulation</strong>
-              <small>Crane cycles & stock flow</small>
+              <small>Manual & ASRS tote flow</small>
             </span>
           </button>
           <button
@@ -2275,6 +2275,7 @@ export default function App() {
             </div>
             {area === "management" && (
               <DataManagement
+                unassignedLoads={w.result?.validation?.unassigned_loads ?? 0}
                 workspaceId={workspaceId}
                 workspaceName={w.name}
                 save={saveNow}

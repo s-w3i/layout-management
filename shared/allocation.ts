@@ -306,6 +306,7 @@ function writeRack(
   source: Rack,
   local: Record<string, Row>,
   lower: string[],
+  positiveOnly: boolean,
 ) {
   if (source.reservation)
     local[rack.path] = {
@@ -336,7 +337,11 @@ function writeRack(
     if (uniform && !savedBelow) {
       const patch: Row = {};
       for (const k of lower)
-        if (group[0].attrs[k] === undefined) patch[k] = branch.values[k];
+        if (
+          group[0].attrs[k] === undefined &&
+          (!positiveOnly || branch.values[k])
+        )
+          patch[k] = branch.values[k];
       if (Object.keys(patch).length) local[path] = { ...local[path], ...patch };
     } else if (depth < 5) {
       const children = new Map<string, Cell[]>();
@@ -516,7 +521,7 @@ export function suggestAllocation(
   }
   for (const pool of pools.values()) {
     for (const [target, source] of groupByAisle(pool, plan))
-      writeRack(target, source, local, lower);
+      writeRack(target, source, local, lower, !!project.positive_child_flags);
   }
   const conflict = hierarchyErrors(draft)[0];
   if (conflict) throw new Error(conflict);

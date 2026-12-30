@@ -17,7 +17,7 @@ The local-only `POST /api/manage/workspaces/{workspaceId}/sku-details` accepts `
 1. Start the application and open **Data & inventory → Overview**.
 2. Set the warehouse IANA time zone (for example `Asia/Kuala_Lumpur`), then register the current workspace. This registers locations and imports missing planning SKUs; it does not create operational stock.
 3. Record verified opening stock on **Inventory**, or import a CSV with `sku,quantity,location_id`. Optional columns are `uom,lot,expiry,status,container`.
-4. Complete the layout workflow, synchronize the warehouse, then publish on **Publish**. Publication reruns C++ validation and rejects stale workspace revisions and changed master attributes.
+4. Complete the layout workflow, synchronize the warehouse, then publish on **Publish**. Publication reruns C++ validation and rejects stale workspace revisions and changed master attributes. When the operator explicitly accepts unassigned loads, a validated release can carry `validation.complete: false` and `unassigned_handling: "manual_review"`. Consumers must skip unassigned loads. The simulator [queues order lines without eligible slots for staff](ASRS.md#human-review).
 5. Create a named integration key on **Integration**. Copy the secret once. `read` keys retrieve data; `operate` keys can also post inventory operations. Revocation takes effect immediately.
 
 All integration requests require `Authorization: Bearer YOUR_API_KEY`. The server listens on loopback; use a trusted SSH tunnel for remote connections. The management UI and `/api/manage/` endpoints trust local access. Do not expose them through a public proxy; there is no public multi-user login service.

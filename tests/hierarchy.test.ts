@@ -200,7 +200,7 @@ for (const strategy of ["basic", "abc_affinity"]) {
     },
   );
 }
-test("explicit false is required, unset storage is never counted as general, and capacity uses actual cells", () => {
+test("unset storage matches No after inheritance and stays editable without writing defaults", () => {
   const p = writeLocationValue(sample(), ["Z1/A01"], "special", undefined);
   const attrs = attributeRows([{ sku: "A", chilled: "", special: "" }]).A;
   assert.deepEqual(attrs, { chilled: false, special: false });
@@ -209,15 +209,25 @@ test("explicit false is required, unset storage is never counted as general, and
     project: p,
     sku_rows: [sku("A", 1, 2, 2, { ...physical, ...attrs })],
   };
-  const incomplete = native(request);
-  assert.equal(incomplete.summary.assigned_count, 0);
+  const implicit = native(request);
+  assert.equal(implicit.summary.assigned_count, 2);
+  assert.ok(
+    implicit.assignments.every(
+      (a: Row) => a.effective_location_attributes.special === false,
+    ),
+  );
+  assert.equal(implicit.location_attributes["Z1/A01"]?.special, undefined);
+  assert.equal(
+    native({
+      ...request,
+      command: "validate",
+      assignments: implicit.assignments,
+    }).passed,
+    true,
+  );
   const changed = writeLocationValue(p, [full], "special", false);
   const result = native({ ...request, project: changed });
-  assert.equal(result.summary.assigned_count, 1);
-  assert.match(
-    result.assignments.find((a: Row) => !a.zone_id).compatibility_issues[0],
-    /capacity.*special=No/,
-  );
+  assert.equal(result.summary.assigned_count, 2);
   const tree = hierarchyPreview(
     changed.attribute_hierarchy,
     { A: attrs },
@@ -227,9 +237,45 @@ test("explicit false is required, unset storage is never counted as general, and
   );
   assert.deepEqual(
     tree.map((b) => b.capacity),
-    [2, 1],
+    [2, 2],
   );
 });
+
+for (const strategy of ["basic", "abc_affinity"]) {
+  test(
+    strategy +
+      " defaults empty storage flags only, preserving required SKU values and inherited Yes",
+    () => {
+      const p = writeLocationValue(sample(), ["Z1/A01"], "special", undefined);
+      delete p.location_attributes.Z1.chilled;
+      const request = {
+        project: p,
+        settings: { strategy },
+        orders: {
+          baskets: [{ date: "2023-01-01", store: "S", skus: ["A", "B"] }],
+        },
+        sku_rows: [
+          sku("A", 10, 1, 1, { ...physical, chilled: false, special: false }),
+          sku("B", 4, 1, 1, { ...physical, chilled: false, special: true }),
+          sku("C", 3, 1, 1, { ...physical, chilled: false }),
+        ],
+      };
+      const run = native(request);
+      const status = Object.fromEntries(
+        run.assignments.map((a: Row) => [a.sku, a.assignment_status]),
+      );
+      assert.equal(status.A, "ASSIGNED");
+      assert.equal(status.B, "UNASSIGNED_NO_MATCHING_BRANCH");
+      assert.equal(status.C, "UNASSIGNED_MISSING_ATTRIBUTE");
+      const inherited = native({ ...request, project: sample() });
+      assert.equal(
+        inherited.assignments.find((a: Row) => a.sku === "B").assignment_status,
+        "ASSIGNED",
+      );
+      assert.equal(inherited.summary.assigned_count, 1);
+    },
+  );
+}
 
 test("a blank SKU cell replaces a previous Yes with No in velocity", () => {
   const old = { A: { chilled: true } };

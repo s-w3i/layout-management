@@ -1,18 +1,22 @@
+import {
+  buildPutawayModel,
+  replenishmentStrategy,
+  validateZoneModes,
+} from "../shared/putaway.js";
 import { parentPort, workerData } from "node:worker_threads";
 import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
-import { AsrsDatabase } from "./asrs-database.js";
+import { AsrsDatabase, reviewId } from "./asrs-database.js";
 import { AsrsEngine } from "./asrs-engine.js";
 import {
   asrsSettings,
   asrsEngineVersion,
-  buildAsrsModel,
   simulationDates,
   safeSum,
   type AsrsModel,
   type SimulationOrder,
 } from "../shared/asrs.js";
-import { scaledQuantity } from "../shared/inventory.js";
+import { scaledQuantity, exactQuantity } from "../shared/inventory.js";
 import {
   WorkflowConflict,
   type TaskCommand,
@@ -20,6 +24,12 @@ import {
 } from "../shared/asrs-workflow.js";
 import { canonicalJson } from "./database.js";
 import type { Row } from "../shared/model.js";
+
+function commandHash(task: string, route: string, body: Row) {
+  return createHash("sha256")
+    .update(canonicalJson({ task, route, body }))
+    .digest("hex");
+}
 
 export async function warehouseRead(
   source: Row,
@@ -78,6 +88,11 @@ export class AsrsService {
   list() {
     return this.database.list();
   }
+  deleteRun(id: string) {
+    if (id === this.active || id === this.preparing?.id)
+      throw Object.assign(new Error("Wait for the simulation to finish stopping."), { status: 409 });
+    return this.database.deleteRun(id);
+  }
   create(config: Row) {
     const settings = asrsSettings(config.settings);
     const selection = {
@@ -107,7 +122,15 @@ export class AsrsService {
               return [sku, scaledQuantity(value)];
             }),
           );
+    const mode = config.run_mode ?? "once";
+    if (!["once", "live", "repeat"].includes(mode))
+      throw new Error("Choose once, live or repeat");
     return this.database.create({
+      run_mode: mode,
+      replenishment_strategy: replenishmentStrategy(
+        config.replenishment_strategy,
+      ),
+      zone_modes: validateZoneModes(config.zone_modes),
       name: String(config.name || "ASRS simulation").slice(0, 120),
       warehouse_id: String(config.warehouse_id || ""),
       dataset_id: String(config.dataset_id || ""),
@@ -139,7 +162,15 @@ export class AsrsService {
         throw new Error("Published release checksum verification failed");
       if (release.warehouse_id !== config.warehouse_id)
         throw new Error("Published release belongs to another warehouse");
-      const model = buildAsrsModel(release, config.settings);
+      const model = buildPutawayModel(
+        release,
+        config.settings,
+        config.replenishment_strategy,
+        config.zone_modes,
+      );
+      config.zone_modes = Object.fromEntries(
+        Object.entries(model.putaway!.zones).map(([z, { mode }]) => [z, mode]),
+      );
       const calendar = await warehouseRead(
         source,
         `/api/v1/datasets/${encodeURIComponent(config.dataset_id)}/calendar`,
@@ -154,8 +185,12 @@ export class AsrsService {
         digest = createHash("sha256");
       let after = 0,
         count = 0,
+        reviewLines = 0,
         quantityTotal = 0;
       const sampleSupply: Record<string, number> = Object.create(null);
+      const eligible = new Set(
+        model.loads.filter((l) => l.initial > 0).map((l) => l.sku),
+      );
       while (true) {
         controller.signal.throwIfAborted();
         const page = await warehouseRead(
@@ -198,7 +233,8 @@ export class AsrsService {
           };
           if (!row.sku)
             throw new Error(`Source row ${line.source_row} has no SKU`);
-          if (quantity > 0)
+          if (quantity > 0 && !eligible.has(row.sku)) reviewLines++;
+          if (quantity > 0 && eligible.has(row.sku))
             sampleSupply[row.sku] = safeSum(
               sampleSupply[row.sku] ?? 0,
               quantity,
@@ -228,9 +264,22 @@ export class AsrsService {
       if (!count)
         throw new Error("No retained order lines exist for the selected dates");
       controller.signal.throwIfAborted();
+      if (
+        config.run_mode === "repeat" &&
+        !model.loads.some((l) => sampleSupply[l.sku] > 0)
+      ) {
+        // Route the first wave once. Avoid creating an unlimited backlog of
+        // human work when the template has no executable picks at all.
+        config.run_mode = "live";
+        model.warnings.push(
+          "No eligible picks in this wave. Automatic repeats are disabled. Live orders are still accepted.",
+        );
+      }
       Object.assign(config, {
         dates,
+        wave: 1,
         input_line_count: count,
+        initial_review_lines: reviewLines,
         input_checksum: digest.digest("hex"),
         release_id: release.id,
         release_version: release.version,
@@ -241,10 +290,14 @@ export class AsrsService {
         wall_seconds: 0,
         supply_origin:
           config.supply_stock === undefined
-            ? "Generated sample supply from selected positive demand"
+            ? config.run_mode === "repeat" &&
+              config.execution_mode === "simulated"
+              ? "Sample reserve and simulated supplier deliveries"
+              : "Generated sample supply from selected positive demand"
             : "Configured opening supply",
         workflow: {
           run_id: id,
+          initial_last_row: this.database.lastRow(id),
           execution_mode: config.execution_mode,
           supply_stock: Object.fromEntries(
             [
@@ -267,7 +320,7 @@ export class AsrsService {
           model,
           dates,
           config.settings,
-          (day) => this.database.orders(id, day),
+          (day) => this.database.orders(id, day, config.wave_start),
           this.database.sink(id),
           undefined,
           config.workflow,
@@ -318,58 +371,176 @@ export class AsrsService {
   private persist() {
     if (!this.engine) return;
     this.config.wall_seconds = this.wall();
-    this.database.config(this.active, this.config);
     this.database.save(
       this.active,
       this.engine.checkpoint(),
       this.summary(this.engine, this.config, this.config.wall_seconds),
+      this.config,
     );
     this.lastSave = performance.now();
+  }
+  private repeatWave() {
+    const engine = this.engine!,
+      config = this.config;
+    const first = this.database.lastRow(this.active) + 1;
+    const rows: SimulationOrder[] = config.dates.flatMap((day: string) =>
+      this.database.orders(
+        this.active,
+        day,
+        0,
+        config.workflow.initial_last_row,
+      ),
+    );
+    config.wave++;
+    config.wave_start = first;
+    rows.forEach((r, i) => {
+      r.source_row = safeSum(first, i);
+      r.order_reference = "W" + config.wave + "/" + r.order_reference;
+    });
+    this.database.insertOrders(this.active, rows);
+    // Simulated sample supplier replaces consumed reserve stock only.
+    // Configured stock and external stations require actual receipt commands.
+    if (
+      config.supply_stock === undefined &&
+      config.execution_mode === "simulated"
+    ) {
+      for (const [sku, opening] of Object.entries<number>(
+        config.workflow.supply_stock,
+      )) {
+        const added = opening - (engine.receiving[sku] ?? 0);
+        if (added > 0)
+          engine.receipt(
+            {
+              sku,
+              quantity: exactQuantity(added),
+              request_id: "sample:" + config.wave + ":" + sku,
+              source_reference: "Sample delivery for wave " + config.wave,
+              reason: "Restore finite sample reserve between waves",
+              expected_source_revision: engine.supplyRevisions[sku] ?? 1,
+            },
+            "simulated supplier",
+          );
+      }
+    }
+    config.input_line_count += rows.length;
+    config.next_wave_at = undefined;
+    engine.enqueue(rows);
   }
   private loop = () => {
     if (!this.engine || !this.active) return;
     const engine = this.engine,
+      lastReading = engine.utilization.state.summary,
       began = performance.now(),
-      target = this.anchorSim + (began - this.anchorWall) / 1000;
+      speed = engine.settings.speed,
+      target =
+        speed === "max"
+          ? Infinity
+          : this.anchorSim + ((began - this.anchorWall) * speed) / 1000;
+    const continuous = ["live", "repeat"].includes(this.config.run_mode);
     let changed = false;
     try {
       this.database.transaction(() => {
-        while (!engine.finished && performance.now() - began < 80) {
-          if (engine.nextTime > target) break;
+        // At higher rates a wall-clock HTTP poll would delay confirmations
+        // by many simulated seconds. Execute the same station commands at
+        // their scheduled event time, in the checkpoint transaction.
+        const record =
+          speed !== 1 && this.config.execution_mode === "simulated"
+            ? this.database.simulatedRecorder(this.active)
+            : null;
+        const deadline = began + (speed === "max" ? 350 : 80);
+        while (!engine.finished && performance.now() < deadline) {
+          const action = record && engine.readyAction();
+          if (record && action) {
+            const actor = "simulated station";
+            const route =
+              action.route === "receipts"
+                ? "receipts"
+                : (action.body as TaskCommand).command;
+            const hash = commandHash(action.task_id, route, action.body);
+            const result =
+              route === "receipts"
+                ? engine.receipt(action.body as ReceiptCommand, actor)
+                : engine.command(
+                    action.task_id,
+                    action.body as TaskCommand,
+                    actor,
+                  );
+            record(action, hash, result, actor);
+            engine.refreshActions();
+            changed = true;
+            continue;
+          }
+          // Infinity means waiting for stock, external input or a new wave.
+          if (!Number.isFinite(engine.nextTime) || engine.nextTime > target)
+            break;
           engine.step();
+          if (record) engine.refreshActions();
           changed = true;
         }
         if (
           Number.isFinite(target) &&
           target > engine.now &&
           target < engine.nextTime &&
-          !engine.finished
+          (!engine.finished || continuous)
         )
           engine.advanceClock(target);
+        if (
+          this.config.run_mode === "repeat" &&
+          this.config.execution_mode === "simulated" &&
+          this.config.supply_stock === undefined
+        ) {
+          for (const { sku, quantity } of engine.missingDeliveries()) {
+            const delivery = (this.config.delivery =
+              (this.config.delivery ?? 0) + 1);
+            engine.receipt(
+              {
+                sku,
+                quantity: exactQuantity(quantity),
+                request_id: "sample-delivery:" + delivery,
+                reason: "Simulated supplier covers an incomplete reserve tote",
+                source_reference: "Sample delivery " + delivery,
+                expected_source_revision: engine.supplyRevisions[sku] ?? 1,
+              },
+              "simulated supplier",
+            );
+            changed = true;
+          }
+        }
+        if (engine.finished && this.config.run_mode === "repeat") {
+          this.config.next_wave_at ??= engine.now + 1;
+          if (speed === "max" && engine.now < this.config.next_wave_at)
+            engine.advanceClock(this.config.next_wave_at);
+          if (engine.now >= this.config.next_wave_at) {
+            this.repeatWave();
+            changed = true;
+          }
+        }
         if (changed) engine.refreshActions();
         if (
           changed ||
+          lastReading !== engine.utilization.state.summary ||
           performance.now() - this.lastSave >= 500 ||
-          engine.finished
+          (engine.finished && !continuous)
         )
           this.persist();
-        if (engine.finished)
+        if (engine.finished && !continuous)
           this.database.status(
             this.active,
             engine.totals.unfulfilled
               ? "completed_with_shortages"
               : "completed",
             engine.totals.unfulfilled
-              ? "Completed; some order lines had no accessible assigned stock"
+              ? "Machine work complete. Unfulfilled lines were sent to human review."
               : "Completed; all selected source lines accounted for",
           );
-      });
-      if (engine.finished) {
+      }, speed !== 1);
+      if (engine.finished && !continuous) {
         this.engine = null;
         this.active = "";
         return;
       }
-      this.timer = setTimeout(this.loop, engine.nextTime <= target ? 0 : 15);
+      const due = Number.isFinite(engine.nextTime) && engine.nextTime <= target;
+      this.timer = setTimeout(this.loop, due ? 0 : 15);
     } catch (e) {
       this.restore();
       this.database.status(
@@ -388,10 +559,28 @@ export class AsrsService {
       this.database.status(id, "stopped", "Preparation stopped");
       return this.database.run(id);
     }
-    if (!["resume", "pause", "stop"].includes(command.action))
+    if (!["resume", "pause", "stop", "speed"].includes(command.action))
       throw new Error("Unknown simulation control");
     if (!["ready", "paused", "running"].includes(run.status))
       throw new Error("This run is finished or unavailable; prepare a new run");
+    if (command.action === "speed") {
+      if (run.config.engine_version !== asrsEngineVersion)
+        throw new Error("Prepare a new run to change simulation speed");
+      const settings = asrsSettings({
+        ...run.config.settings,
+        speed: command.speed,
+      });
+      this.database.config(id, { ...run.config, settings });
+      if (this.active === id && this.engine) {
+        // Anchor the new multiplier at the last processed instant. Elapsed
+        // time under the previous rate must never be scaled retroactively.
+        this.anchorWall = performance.now();
+        this.anchorSim = this.engine.now;
+        this.config.settings.speed = this.engine.settings.speed =
+          settings.speed;
+      }
+      return this.run(id);
+    }
     if (command.action === "resume") {
       if (run.status === "running") return this.run(id);
       if (this.active || this.preparing)
@@ -405,13 +594,7 @@ export class AsrsService {
         throw new Error(
           "This run uses a different simulation engine version; prepare a new run to use this engine",
         );
-      // Older checkpoints keep their stock and event time, but resume at 1×.
-      config.settings = asrsSettings({
-        ...config.settings,
-        speed: 1,
-        skip_idle: false,
-      });
-      this.database.config(id, config);
+      config.settings = asrsSettings(config.settings);
       this.config = config;
       this.active = id;
       this.wallBefore = config.wall_seconds || 0;
@@ -420,7 +603,7 @@ export class AsrsService {
         model,
         config.dates,
         config.settings,
-        (day) => this.database.orders(id, day),
+        (day) => this.database.orders(id, day, config.wave_start),
         this.database.sink(id),
         JSON.parse(r.checkpoint_json),
         config.workflow,
@@ -458,7 +641,7 @@ export class AsrsService {
       JSON.parse(saved.model_json),
       this.config.dates,
       this.config.settings,
-      (date) => this.database.orders(this.active, date),
+      (date) => this.database.orders(this.active, date, this.config.wave_start),
       this.database.sink(this.active),
       JSON.parse(saved.checkpoint_json),
       this.config.workflow,
@@ -487,7 +670,12 @@ export class AsrsService {
     return this.database.supply(id, query);
   }
   deviceWork() {
-    if (!this.engine || this.config.execution_mode !== "simulated") return null;
+    if (
+      !this.engine ||
+      this.engine.settings.speed !== 1 ||
+      this.config.execution_mode !== "simulated"
+    )
+      return null;
     return {
       run_id: this.active,
       now: this.engine.now,
@@ -499,6 +687,46 @@ export class AsrsService {
   actionAttempt(id: string, request: string, error: string) {
     this.database.actionAttempt(id, request, error);
   }
+  private liveOrder(value: Row) {
+    if (!["live", "repeat"].includes(this.config.run_mode))
+      throw new WorkflowConflict("Start a continuous run to accept new demand");
+    for (const k of ["sku", "store", "order_reference"])
+      if (
+        typeof value[k] !== "string" ||
+        !value[k].trim() ||
+        value[k].length > 120
+      )
+        throw new Error("Expected SKU, store and order reference");
+    const quantity =
+      typeof value.quantity === "string" ? scaledQuantity(value.quantity) : 0;
+    if (quantity <= 0) throw new Error("Expected a positive order quantity");
+    const stamp = this.engine!.timestamp();
+    const row: SimulationOrder = {
+      sku: value.sku,
+      store: value.store,
+      order_reference: value.order_reference,
+      quantity_micro: quantity,
+      source_row: safeSum(this.database.lastRow(this.active), 1),
+      date: stamp.slice(0, 10),
+      source_time: stamp.slice(11),
+      uom: "EA",
+    };
+    this.database.insertOrders(this.active, [row]);
+    this.engine!.enqueue([row]);
+    this.config.input_line_count++;
+    const reason = this.engine!.reviewReason(row.sku);
+    return {
+      source_row: row.source_row,
+      event_sequence: 0,
+      ...(reason
+        ? {
+            routing: "manual_review",
+            review_id: reviewId(this.active, row.source_row),
+            reason,
+          }
+        : {}),
+    };
+  }
   command(id: string, task: string, route: string, value: Row, actor: string) {
     if (
       typeof value.request_id !== "string" ||
@@ -509,9 +737,7 @@ export class AsrsService {
       value.reason.length > 500
     )
       throw new Error("A request_id and reason are required");
-    const hash = createHash("sha256")
-      .update(canonicalJson({ task, route, body: value }))
-      .digest("hex");
+    const hash = commandHash(task, route, value);
     const previous = this.database.confirmation(id, value.request_id);
     if (previous) {
       if (previous.request_hash !== hash)
@@ -520,6 +746,20 @@ export class AsrsService {
         );
       return JSON.parse(previous.result_json);
     }
+    // A handoff can be recorded after the wave ends. It never performs a
+    // simulated pick, changes the source shortage or advances the clock.
+    if (route === "manual-review") {
+      return this.database.transaction(() => {
+        const result = this.database.handoff(
+          id,
+          value.source_row,
+          value.reason,
+          actor,
+        );
+        this.database.confirmed(id, value.request_id, hash, result, actor);
+        return result;
+      });
+    }
     if (id !== this.active || !this.engine || !this.engine.workflow)
       throw new WorkflowConflict(
         "The confirmation run must be running; resume it first",
@@ -527,13 +767,15 @@ export class AsrsService {
     try {
       return this.database.transaction(() => {
         const result =
-          route === "receipts"
-            ? this.engine!.receipt(value as ReceiptCommand, actor)
-            : this.engine!.command(
-                task,
-                { ...value, command: route } as TaskCommand,
-                actor,
-              );
+          route === "orders"
+            ? this.liveOrder(value)
+            : route === "receipts"
+              ? this.engine!.receipt(value as ReceiptCommand, actor)
+              : this.engine!.command(
+                  task,
+                  { ...value, command: route } as TaskCommand,
+                  actor,
+                );
         this.engine!.refreshActions();
         result.event_sequence = this.engine!.snapshot().event_sequence;
         this.persist();
@@ -560,6 +802,9 @@ export class AsrsService {
       model: JSON.parse(r.model_json),
     };
   }
+  utilization(id: string, after: number) {
+    return this.database.utilization(id, after);
+  }
   page(id: string, kind: string, query: Row) {
     return kind === "tasks"
       ? this.database.tasks(id, query)
@@ -585,7 +830,9 @@ if (parentPort) {
     try {
       const allowed = [
         "list",
+        "deleteRun",
         "snapshot",
+        "utilization",
         "tasks",
         "station",
         "supply",

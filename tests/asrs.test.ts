@@ -332,6 +332,10 @@ test("simulation database commits checkpoints with immutable events and separate
       () => db.db.prepare("UPDATE events SET kind='NO_MOVEMENT'").run(),
       /immutable/,
     );
+    assert.throws(() => db.db.exec("DELETE FROM events"), /immutable/);
+    db.db.exec(`INSERT INTO confirmations
+      SELECT pk,'req','hash','{}','operator','now' FROM runs`);
+    assert.throws(() => db.db.exec("DELETE FROM confirmations"), /immutable/);
     assert.throws(
       () =>
         db.transaction(() => {
@@ -346,6 +350,19 @@ test("simulation database commits checkpoints with immutable events and separate
     assert.equal(db.run(id).status, "paused");
     const latest = db.page(id, "events", { latest: "1", limit: 2 }).rows;
     assert.deepEqual(latest, events.slice(-2));
+    assert.throws(() => db.deleteRun(id), { status: 409 });
+    db.status(id, "completed", "done");
+    db.db.exec(`CREATE TRIGGER fail_cleanup BEFORE DELETE ON orders
+      BEGIN SELECT RAISE(ABORT, 'test failure'); END;`);
+    assert.throws(() => db.deleteRun(id), /test failure/);
+    assert.deepEqual(db.page(id, "events", { limit: 5000 }).rows, events);
+    assert.throws(() => db.db.exec("DELETE FROM confirmations"), /immutable/);
+    db.db.exec("DROP TRIGGER fail_cleanup");
+    db.deleteRun(id);
+    assert.deepEqual(db.list(), []);
+    assert.deepEqual(db.db.prepare("PRAGMA foreign_key_check").all(), []);
+    assert.equal(db.db.prepare("SELECT 1 FROM events").get(), undefined);
+    assert.equal(db.db.prepare("SELECT 1 FROM confirmations").get(), undefined);
   } finally {
     db.db.close();
   }
@@ -552,8 +569,10 @@ test("simulation task IDs stay stable from active pickup checkpoints to complete
 test("invalid engineering settings and unsupported physical layouts are rejected", () => {
   assert.equal(asrsSettings().speed, 1);
   assert.equal(asrsSettings().skip_idle, false);
-  for (const speed of [0, 2, 2500, "max", NaN, Infinity])
-    assert.throws(() => asrsSettings({ speed }), /real time at 1×/);
+  for (const speed of [1, 2, 5, 10, 50, 100, "max"])
+    assert.equal(asrsSettings({ speed }).speed, speed);
+  for (const speed of [0, -1, 3, 2500, "1", null, undefined, NaN, Infinity])
+    assert.throws(() => asrsSettings({ speed }), /simulation speed/);
   assert.throws(() => asrsSettings({ skip_idle: true }), /idle skipping/);
   assert.throws(
     () => asrsSettings({ axes: [{ speed: 0, acceleration: 1 }] }),
@@ -598,7 +617,8 @@ test("version-one databases migrate without rewriting legacy events, and old eng
     db.status(id, "ready", "Legacy fixture");
   });
   const oldEvents = db.page(id, "events", {}).rows.map((r: Row) => ({ ...r, tote_revision: 0 }));
-  db.db.exec(`DROP TABLE station_tasks; DROP TABLE confirmations; DROP TABLE device_actions;`);
+  db.db.exec(`DROP TRIGGER delete_run_history;
+    DROP TABLE station_tasks; DROP TABLE confirmations; DROP TABLE device_actions;`);
   for (const [table, columns] of Object.entries({
     loads: ["revision", "reserved_micro"], receiving: ["revision", "reserved_micro"],
     events: ["actor", "request_id", "wall_time_utc", "task_revision", "tote_revision", "reserved_delta_micro", "instruction_json"],

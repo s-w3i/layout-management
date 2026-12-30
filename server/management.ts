@@ -271,6 +271,7 @@ export async function management(
           await call("publish", id, {
             name: value.name,
             expected_revision: value.expected_revision,
+            allow_manual_review: value.allow_manual_review === true,
             validation,
           }),
           201,

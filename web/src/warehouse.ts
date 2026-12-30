@@ -2,6 +2,8 @@ import { rackPath } from "../../shared/gridPlanning.js";
 import {
   physicalKeys,
   standardSlot as standard,
+  planningProject,
+  planningWorkspace,
   type Row,
 } from "../../shared/model.js";
 import {
@@ -148,7 +150,7 @@ export function importPlanningGrid(
     storage.machine_carrying_capacity ??
     current.machine_carrying_capacity;
   const project = importDesktopAttributeCatalog({
-    ...grid,
+    ...planningProject(grid),
     warehouse_storage_defaults:
       grid.warehouse_storage_defaults ?? current.warehouse_storage_defaults,
     machine_carrying_capacity: machine,
@@ -186,6 +188,7 @@ export function importPlanningGrid(
 
 // Older workspaces could retain all SKU rows but lose their catalog on grid import.
 export function restorePlanningAttributes<T extends Row>(workspace: T): T {
+  workspace = planningWorkspace(workspace);
   const { project, attributes } = workspace;
   if (!project || !attributes) return workspace;
   const known = new Set(

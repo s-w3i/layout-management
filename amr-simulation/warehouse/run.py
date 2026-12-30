@@ -19,6 +19,7 @@ from .multi_station import controlled_tasks
 from .planner import Planner
 from .rpc import Client
 from .tasks import job_manifest
+from .utilization import UtilizationRecorder
 ROOT=Path(__file__).resolve().parents[1]
 
 def configuration(profile, output, port, seconds, realtime, seed,step_port=0):
@@ -92,6 +93,7 @@ def run(args):
     else:
         manifest=job_manifest(profile,ids,args.seed,args.jobs_per_robot)
         tasks=controlled_tasks(profile,manifest,'throughput',station_supply=args.station_supply,task_assignment=args.task_assignment)
+    utilization=UtilizationRecorder(profile,manifest,output)
     rate=tasks.speed if profile.get("method1a") else 1
     model=Planner(profile,args.seed,args.solver)
     (output/'profile.json').write_text(json.dumps(profile,indent=2))
@@ -201,6 +203,7 @@ def run(args):
                         queue_intakes+=intake
                         tasks.station_for(robot).event(robot,'queue_intake_dispatched' if intake else 'queue_move_dispatched',
                             source=list(request['source']),target=list(request['target']))
+                utilization.update(now,tasks.events)
                 if now>=next_report:
                     progress={'sim_time':now,'completed_jobs':sum(j.completed for j in tasks.jobs.values()),
                         'planner_calls':len(plans),'local_queue_intakes':queue_intakes,
@@ -240,6 +243,7 @@ def run(args):
         for sig,handler in old_handlers.items():signal.signal(sig,handler)
         (output/'workflow_events.json').write_text(json.dumps(tasks.events,indent=2))
         (output/'workflow_final.json').write_text(json.dumps(tasks.snapshot(),indent=2))
+        utilization.update(last_time,tasks.events,final=True)
         children_ended=resource.getrusage(resource.RUSAGE_CHILDREN)
         result['cpu_main_seconds']=time.process_time()-cpu_started
         result['peak_main_rss_kib']=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss

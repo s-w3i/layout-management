@@ -1,9 +1,11 @@
+import { handlingModes } from "../shared/putaway.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { resolve } from "node:path";
 import { Storage } from "./storage.js";
 import { warehouseRead } from "./asrs-worker.js";
 import { csvString, type Row } from "../shared/model.js";
 import { exactQuantity } from "../shared/inventory.js";
+import { exportUtilization } from "./utilization-export.js";
 import { SimulatedDevices } from "./asrs-devices.js";
 
 export class AsrsApi {
@@ -84,7 +86,12 @@ export class AsrsApi {
       send(res, status, value);
       return true;
     };
-    if (external) {
+    if (
+      external ||
+      (method === "POST" &&
+        parts[0] === "runs" &&
+        ["tasks", "orders", "receipts", "manual-review"].includes(parts[2]))
+    ) {
       if (parts[0] !== "runs" || !parts[1])
         return reply({ error: "Unknown ASRS integration endpoint" }, 404);
       const id = parts[1],
@@ -106,7 +113,7 @@ export class AsrsApi {
             ),
           });
         }
-        if (["events", "orders"].includes(view))
+        if (["events", "orders", "manual-review"].includes(view))
           return reply(await this.worker.call("page", id, view, query));
       }
       if (
@@ -118,7 +125,8 @@ export class AsrsApi {
         return reply(await this.worker.call("station", id, parts[3]));
       if (
         method === "POST" &&
-        ((view === "receipts" && parts.length === 3) ||
+        ((["receipts", "orders", "manual-review"].includes(view) &&
+          parts.length === 3) ||
           (view === "tasks" &&
             parts.length === 5 &&
             [
@@ -126,6 +134,8 @@ export class AsrsApi {
               "verify-stock",
               "confirm-pick",
               "confirm-refill",
+              "confirm-empty",
+              "confirm-replacement",
               "report-exception",
               "resolve-exception",
             ].includes(parts[4])))
@@ -135,18 +145,38 @@ export class AsrsApi {
             "command",
             id,
             view === "tasks" ? parts[3] : "",
-            view === "receipts" ? "receipts" : parts[4],
+            view === "tasks" ? parts[4] : view,
             await body(req),
-            `integration:${key.name}`,
+            external ? `integration:${key.name}` : "local operator",
           ),
         );
       }
       return reply({ error: "Unknown ASRS integration endpoint" }, 404);
     }
-    if (method === "POST" && ["connect", "calendar"].includes(parts[0])) {
+    if (
+      method === "POST" &&
+      ["connect", "calendar", "zones"].includes(parts[0])
+    ) {
       const value = await body(req),
         source = await this.source(value);
       try {
+        if (parts[0] === "zones") {
+          const { warehouse } = await warehouseRead(
+            source,
+            `/api/v1/warehouses/${encodeURIComponent(String(value.warehouse_id))}/published`,
+          );
+          const zones = [
+            ...new Set<string>(
+              warehouse.geometry.racks.map((r: Row) => r.zone),
+            ),
+          ].sort();
+          return reply({
+            storage_layout: {
+              system_type: warehouse.project.storage_layout.system_type,
+            },
+            zone_modes: handlingModes(warehouse.project, zones),
+          });
+        }
         if (parts[0] === "calendar")
           return reply(
             await warehouseRead(
@@ -170,6 +200,10 @@ export class AsrsApi {
         source = await this.source(value);
       let run: Row;
       try {
+        if (value.replenishment_zones !== undefined)
+          throw new Error(
+            "Choose one replenishment_strategy for the whole warehouse. Use zone_modes only for equipment.",
+          );
         run = await this.worker.call("create", {
           name: value.name,
           warehouse_id: value.warehouse_id,
@@ -177,6 +211,9 @@ export class AsrsApi {
           selection: value.selection,
           settings: value.settings,
           execution_mode: value.execution_mode,
+          replenishment_strategy: value.replenishment_strategy,
+          zone_modes: value.zone_modes,
+          run_mode: value.run_mode,
           supply_stock: value.supply_stock,
           source_url: source.base_url,
         });
@@ -198,12 +235,20 @@ export class AsrsApi {
     if (parts[0] === "runs" && parts[1]) {
       const id = parts[1],
         view = parts[2];
+      if (method === "DELETE" && parts.length === 2)
+        return reply(await this.worker.call("deleteRun", id));
       if (method === "POST" && view === "control" && parts.length === 3)
         return reply(await this.worker.call("control", id, await body(req)));
       if (method === "GET") {
         const query = Object.fromEntries(url.searchParams);
         if (parts.length === 2) return reply(await this.worker.call("run", id));
         if (view === "model") return reply(await this.worker.call("model", id));
+        if (view === "utilization.csv") {
+          await exportUtilization(res, "ASRS", id, after => this.worker.call("utilization", id, after));
+          return true;
+        }
+        if (view === "utilization")
+          return reply(await this.worker.call("utilization", id, Number(query.after ?? 0)));
         if (view === "stock")
           return reply(await this.worker.call("stock", id, query));
         if (view === "stock.csv") {
@@ -226,12 +271,15 @@ export class AsrsApi {
           return reply(await this.worker.call("snapshot", id));
         if (view === "tasks")
           return reply(await this.worker.call("tasks", id, query));
-        if (["events", "orders", "sku-movements"].includes(view))
+        if (
+          ["events", "orders", "sku-movements", "manual-review"].includes(view)
+        )
           return reply(await this.worker.call("page", id, view, query));
         if (
           [
             "events.csv",
             "orders.csv",
+            "manual-review.csv",
             "sku-movements.csv",
             "tasks.csv",
           ].includes(view)
@@ -268,40 +316,49 @@ export class AsrsApi {
                 release_id: run.config.release_id,
                 dataset_id: run.config.dataset_id,
                 time_zone: run.config.time_zone,
-                ...(kind === "sku-movements"
-                  ? {
-                      sequence: r.sequence,
-                      task_id: r.task_id,
-                      task_type: r.task_type,
-                      simulation_time_local: r.simulation_time_local,
-                      movement_type: r.movement_type,
-                      kind: r.kind,
-                      sku: r.sku,
-                      initial_assigned_ea: exactQuantity(r.initial_sku_micro),
-                      sku_before_ea: exactQuantity(r.sku_before_micro),
-                      consumed_ea: exactQuantity(r.consumed_micro),
-                      replenished_ea: exactQuantity(r.replenished_micro),
-                      returned_ea: exactQuantity(r.returned_micro),
-                      sku_after_ea: exactQuantity(r.sku_after_micro),
-                      source_row: r.source_row,
-                      order_reference: r.order_reference,
-                      order_date: r.order_date,
-                      source_time: r.source_time,
-                      store: r.store,
-                      load_id: r.load_id,
-                      tote_before_ea:
-                        r.tote_before_micro == null
-                          ? ""
-                          : exactQuantity(r.tote_before_micro),
-                      tote_after_ea:
-                        r.tote_after_micro == null
-                          ? ""
-                          : exactQuantity(r.tote_after_micro),
-                      from_location: r.from_location,
-                      to_location: r.to_location,
-                      cycle_id: r.cycle_id,
-                    }
-                  : r),
+                ...(kind === "manual-review"
+                  ? { ...r, quantity_ea: exactQuantity(r.quantity_micro) }
+                  : kind === "sku-movements"
+                    ? {
+                        sequence: r.sequence,
+                        task_id: r.task_id,
+                        task_type: r.task_type,
+                        simulation_time_local: r.simulation_time_local,
+                        movement_type: r.movement_type,
+                        kind: r.kind,
+                        sku: r.sku,
+                        initial_assigned_ea: exactQuantity(r.initial_sku_micro),
+                        sku_before_ea: exactQuantity(r.sku_before_micro),
+                        consumed_ea: exactQuantity(r.consumed_micro),
+                        replenished_ea: exactQuantity(r.replenished_micro),
+                        returned_ea: exactQuantity(r.returned_micro),
+                        sku_after_ea: exactQuantity(r.sku_after_micro),
+                        source_row: r.source_row,
+                        order_reference: r.order_reference,
+                        order_date: r.order_date,
+                        source_time: r.source_time,
+                        store: r.store,
+                        load_id: r.load_id,
+                        tote_id: r.tote_id,
+                        previous_tote_id: r.previous_tote_id,
+                        lot: r.lot,
+                        slot_id: r.slot_id,
+                        zone_id: r.zone_id,
+                        mode: r.mode,
+                        location_rule: r.location_rule,
+                        tote_before_ea:
+                          r.tote_before_micro == null
+                            ? ""
+                            : exactQuantity(r.tote_before_micro),
+                        tote_after_ea:
+                          r.tote_after_micro == null
+                            ? ""
+                            : exactQuantity(r.tote_after_micro),
+                        from_location: r.from_location,
+                        to_location: r.to_location,
+                        cycle_id: r.cycle_id,
+                      }
+                    : r),
               }));
               const csv = csvString(rows),
                 lines = first

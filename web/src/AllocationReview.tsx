@@ -294,7 +294,8 @@ function AllocationReview({
               m.{" "}
             </strong>
           )}
-          Gray racks have no child assignment. Select a rack to edit the draft.
+          Gray racks have no child assignment. Unset flags count as No.
+          Select a rack to edit the draft.
           {missing > 0 &&
             " " +
               count(missing) +

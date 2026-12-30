@@ -1,3 +1,6 @@
+import { AsrsUtilization } from "./asrs-utilization.js";
+import type { Sample } from "../shared/utilization.js";
+import { TotePool } from "./tote-pool.js";
 import {
   axisDuration,
   phasePosition,
@@ -31,6 +34,7 @@ interface Group {
   estimate: number;
 }
 interface Refill {
+  lot?: string;
   load: string;
   ready: number;
   cause: SimulationOrder | null;
@@ -72,6 +76,7 @@ interface Event {
   id: string;
 }
 export interface SimulationSink {
+  sample?(sample: Sample): void;
   event(value: Row): void;
   line(
     sourceRow: number,
@@ -85,6 +90,7 @@ export interface SimulationSink {
 
 export class AsrsEngine {
   now = 0;
+  readonly utilization: AsrsUtilization;
   readonly loads: Record<string, LoadState> = Object.create(null);
   readonly receiving: Record<string, number> = Object.create(null);
   readonly storage: Record<string, number> = Object.create(null);
@@ -106,6 +112,12 @@ export class AsrsEngine {
   readonly tasks: Record<string, StationTask> = Object.create(null);
   readonly supplyReserved: Record<string, number> = Object.create(null);
   readonly supplyRevisions: Record<string, number> = Object.create(null);
+  readonly pool?: TotePool;
+  private supplyLots: Record<
+    string,
+    { lot: string; quantity: number; reserved: number }[]
+  > = Object.create(null);
+  private preparing: Record<string, Refill> = Object.create(null);
   private returnActions: Record<string, DeviceAction> = Object.create(null);
   private audit: Row = {};
   private events: Event[] = [];
@@ -115,6 +127,9 @@ export class AsrsEngine {
   private readonly byLoad: Map<string, AsrsModel["loads"][number]>;
   private readonly bySku = new Map<string, AsrsModel["loads"]>();
   private readonly byCrane: Map<string, AsrsModel["cranes"][number]>;
+  // A negative pick search stays valid until new demand, a split order
+  // or a new transport cycle changes what this crane can serve.
+  private readonly noPick = new Set<string>();
   private readonly epoch: number;
 
   constructor(
@@ -127,6 +142,17 @@ export class AsrsEngine {
     readonly workflow?: WorkflowOptions,
   ) {
     this.workflow = checkpoint?.workflow ?? workflow;
+    if (model.putaway) {
+      if (!this.workflow || (checkpoint && !checkpoint.pool))
+        throw new Error("Expected a tracked station workflow");
+      this.model = model = {
+        ...model,
+        loads: model.loads.map((l) => ({ ...l })),
+      };
+      this.pool = new TotePool(model, checkpoint?.pool);
+      Object.assign(this.preparing, checkpoint?.preparing);
+      Object.assign(this.supplyLots, checkpoint?.supply_lots);
+    }
     this.byLoad = new Map(model.loads.map((l) => [l.id, l]));
     this.byCrane = new Map(model.cranes.map((c) => [c.id, c]));
     this.epoch = Date.parse(dates[0] + "T00:00:00Z");
@@ -245,6 +271,8 @@ export class AsrsEngine {
           this.workflow.supply_stock,
         )) {
           this.receiving[sku] = quantity;
+          if (this.pool)
+            this.supplyLots[sku] = [{ lot: "RESERVE", quantity, reserved: 0 }];
           this.supplyRevisions[sku] = 1;
           this.totals.opening = safeSum(this.totals.opening, quantity);
           this.log(
@@ -273,6 +301,10 @@ export class AsrsEngine {
           id: date,
         });
     }
+    this.utilization = new AsrsUtilization(
+      model, this.now, zone => this.pool?.placedByZone.get(zone) ?? 0,
+      sample => this.sink.sample?.(sample), checkpoint?.utilization,
+    );
   }
   private push(value: Omit<Event, "seq">) {
     const event = { ...value, seq: ++this.sequence };
@@ -341,6 +373,7 @@ export class AsrsEngine {
     cycle: string,
     reason = "",
     sku = load?.sku ?? source?.sku ?? "",
+    sourceLot?: string,
   ) {
     this.sink.event({
       sequence: ++this.eventId,
@@ -349,6 +382,25 @@ export class AsrsEngine {
       kind,
       sku,
       load_id: load?.id ?? "",
+      ...(load && this.pool
+        ? {
+            ...this.pool.identity(load),
+            tote_lot: this.pool.get(load).lot,
+            address: load.address,
+            rack: load.rack,
+            assigned_crane: load.crane,
+            load_reserved_micro: this.loads[load.id].reserved,
+          }
+        : {}),
+      lot: this.pool
+        ? (sourceLot ??
+          this.audit.lot ??
+          (load
+            ? this.pool.get(load).lot
+            : kind === "OPENING_SUPPLY"
+              ? "RESERVE"
+              : ""))
+        : "",
       quantity_micro: quantity,
       delta_micro: delta,
       load_delta_micro: loadDelta,
@@ -435,6 +487,7 @@ export class AsrsEngine {
     );
   }
   private refill(sku: string, cause: SimulationOrder | null, external = true) {
+    if (this.pool) return;
     for (const load of this.bySku.get(sku) ?? []) {
       const crane = this.cranes.find((c) => c.id === load.crane)!;
       if (
@@ -467,9 +520,29 @@ export class AsrsEngine {
       );
     }
   }
-  private release(date: string) {
+  enqueue(rows: SimulationOrder[]) {
+    const byDate = new Map<string, SimulationOrder[]>();
+    for (const row of rows) {
+      const batch = byDate.get(row.date) ?? [];
+      batch.push(row);
+      byDate.set(row.date, batch);
+    }
+    for (const [date, batch] of byDate) this.release(date, batch);
+    this.dispatch();
+  }
+  reviewReason(sku: string) {
+    // Temporary stockouts still follow the normal reservation and exchange
+    // path. Eligibility comes from the pinned layout, not the current count.
+    if (this.bySku.get(sku)?.some((l) => l.initial > 0)) return undefined;
+    const reasons = this.model.reviewReasons;
+    return reasons && Object.hasOwn(reasons, sku)
+      ? reasons[sku]
+      : "No eligible slot for this SKU in the published layout";
+  }
+  private release(date: string, orders = this.orders(date)) {
+    this.noPick.clear();
     const groups = new Map<string, SimulationOrder[]>();
-    for (const line of this.orders(date)) {
+    for (const line of orders) {
       this.totals.lines++;
       if (line.quantity_micro < 0) {
         if (this.workflow) {
@@ -535,14 +608,12 @@ export class AsrsEngine {
         );
         continue;
       }
-      const candidates = (this.bySku.get(line.sku) ?? []).filter(
-        (l) => l.initial > 0,
-      );
-      if (!candidates.length) {
+      const reason = this.reviewReason(line.sku);
+      if (reason) {
         this.totals.unfulfilled++;
         this.sink.line(line.source_row, 0, "unfulfilled", line.quantity_micro);
         this.log(
-          "UNFULFILLED",
+          "MANUAL_REVIEW_REQUIRED",
           null,
           line.quantity_micro,
           0,
@@ -553,7 +624,7 @@ export class AsrsEngine {
           `STORE:${line.store}`,
           "",
           "",
-          "No accessible assigned tote with positive initial stock",
+          reason,
         );
         continue;
       }
@@ -608,6 +679,7 @@ export class AsrsEngine {
     group?: Group,
     refill?: Refill,
   ) {
+    this.noPick.delete(crane.id);
     const phases: AsrsPhase[] = [],
       point = this.point(load),
       home = this.byCrane.get(crane.id)!.home;
@@ -624,6 +696,7 @@ export class AsrsEngine {
         throw new Error("Motion settings produce a non-finite cycle duration");
       // Retain zero-duration boundaries: they can contain stock or completion events.
       phases.push({
+        ...(manual ? { walking: true } : {}),
         stage,
         start: now,
         end: now + duration,
@@ -634,31 +707,57 @@ export class AsrsEngine {
       now += duration;
       position = target;
     };
-    add("to_pickup", point, false);
-    add("extract_extend", load.position, false);
-    add(
-      "extraction_dwell",
-      load.position,
-      false,
-      this.settings.extraction_seconds,
-    );
-    add("extract_retract", point, true);
-    add("to_workstation", home, true);
-    add(
-      refill ? "replenishing" : "picking",
-      home,
-      true,
-      this.settings.picking_seconds,
-    );
-    add("to_return", point, true);
-    add("replace_extend", load.position, true);
-    add(
-      "replacement_dwell",
-      load.position,
-      true,
-      this.settings.replacement_seconds,
-    );
-    add("replace_retract", point, false);
+    const manual = this.byCrane.get(crane.id)!.manual;
+    const walk = (dest: Vec3) =>
+      (Math.abs(position[0] - dest[0]) + Math.abs(position[1] - dest[1])) / 1.3;
+    if (manual) {
+      if (refill) {
+        add("to_infeed", home, false, walk(home));
+        add("replenishing", home, false, this.settings.picking_seconds);
+        add("manual_putaway", load.position, true, walk(load.position));
+      } else {
+        add("manual_arrival", load.position, false, walk(load.position));
+        add("picking", load.position, false, this.settings.picking_seconds);
+      }
+      if (refill)
+        add(
+          "replace_retract",
+          load.position,
+          false,
+          this.settings.replacement_seconds,
+        );
+    } else {
+      if (this.pool && refill) {
+        add("to_infeed", home, false);
+        add("replenishing", home, false, this.settings.picking_seconds);
+      } else {
+        add("to_pickup", point, false);
+        add("extract_extend", load.position, false);
+        add(
+          "extraction_dwell",
+          load.position,
+          false,
+          this.settings.extraction_seconds,
+        );
+        add("extract_retract", point, true);
+        add("to_workstation", home, true);
+        add(
+          refill ? "replenishing" : "picking",
+          home,
+          true,
+          this.settings.picking_seconds,
+        );
+      }
+      add("to_return", point, true);
+      add("replace_extend", load.position, true);
+      add(
+        "replacement_dwell",
+        load.position,
+        true,
+        this.settings.replacement_seconds,
+      );
+      add("replace_retract", point, false);
+    }
     crane.cycle = {
       id: `C${++this.cycleId}`,
       load: load.id,
@@ -673,7 +772,78 @@ export class AsrsEngine {
     if (this.workflow) this.createTask(crane);
     this.push({ type: "phase", at: phases[0].end, id: crane.id });
   }
+  // Work follows the physical position. A dynamic putaway may change the
+  // responsible crane, even while an order is split across several totes.
+  private dispatchExchanges() {
+    const pool = this.pool!;
+    for (const request of Object.values(this.preparing))
+      this.reserveSupply(request);
+    for (const origin of this.cranes) {
+      origin.refills = origin.refills.filter((request) => {
+        this.reserveSupply(request);
+        if (!request.quantity || request.ready > this.now) return true;
+        const load = this.byLoad.get(request.load)!;
+        if (pool.get(load).slot === null) {
+          if (!pool.reserve(load, request.quantity)) return true;
+          const state = this.loads[load.id];
+          pool.get(load).lot = request.lot!;
+          state.location = "STAGING";
+          state.revision++;
+          this.log(
+            "SLOT_RESERVED",
+            load,
+            request.quantity,
+            0,
+            0,
+            0,
+            request.cause,
+            "RECEIVING",
+            load.address,
+            load.crane,
+            "",
+          );
+        }
+        const target = this.cranes.find((c) => c.id === load.crane)!;
+        if (target.cycle) return true;
+        this.start(target, load, undefined, request);
+        return false;
+      });
+    }
+    for (const crane of this.cranes) {
+      if (crane.cycle || this.noPick.has(crane.id)) continue;
+      for (const source of [crane, ...this.cranes.filter((c) => c !== crane)]) {
+        const index = source.queue.findIndex((g) => {
+          const candidates = this.bySku.get(g.lines[g.index].sku)!;
+          const l = candidates
+            .filter(
+              (l) =>
+                l.crane === crane.id &&
+                pool.get(l).placed &&
+                this.loads[l.id].quantity > 0 &&
+                this.loads[l.id].location === l.address,
+            )
+            .sort(
+              (a, b) =>
+                this.loads[a.id].quantity - this.loads[b.id].quantity ||
+                this.loads[a.id].revision - this.loads[b.id].revision ||
+                this.delivery(crane.position, a) -
+                  this.delivery(crane.position, b),
+            )[0];
+          if (!l) return false;
+          g.load = l.id;
+          return true;
+        });
+        if (index < 0) continue;
+        const [group] = source.queue.splice(index, 1);
+        source.work = Math.max(0, source.work - group.estimate);
+        this.start(crane, this.byLoad.get(group.load)!, group);
+        break;
+      }
+      if (!crane.cycle) this.noPick.add(crane.id);
+    }
+  }
   private dispatch() {
+    if (this.pool) return this.dispatchExchanges();
     for (const crane of this.cranes) {
       if (crane.cycle) continue;
       if (this.workflow)
@@ -776,7 +946,10 @@ export class AsrsEngine {
       load = this.byLoad.get(cycle.load)!,
       state = this.loads[load.id];
     const source =
-      cycle.group?.lines[cycle.group.index] ?? cycle.refill?.cause ?? null;
+      cycle.group?.lines[cycle.group.index] ??
+      cycle.refill?.cause ??
+      (this.pool ? cycle.group?.lines.at(-1) : null) ??
+      null;
     const from = state.location;
     state.location = destination;
     if (this.workflow) state.revision++;
@@ -794,12 +967,14 @@ export class AsrsEngine {
       cycle.id,
     );
   }
-  private phase(crane: CraneState) {
+  private phase(crane: CraneState, emptyRemoved = false) {
     const cycle = crane.cycle!,
       phase = cycle.phases[cycle.index],
       load = this.byLoad.get(cycle.load)!,
       state = this.loads[load.id];
     crane.position = phase.target;
+    if (phase.stage === "extract_retract" && this.pool)
+      this.pool.setPlaced(load, false);
     if (phase.stage === "extract_retract")
       this.move(crane, `TRANSIT:${crane.id}`, "TOTE_PICKUP");
     if (phase.stage === "to_workstation")
@@ -885,13 +1060,31 @@ export class AsrsEngine {
       if (fromReceiving || external) this.totals.replenishments++;
       this.move(crane, `TRANSIT:${crane.id}`, "WORKSTATION_DEPARTURE");
     }
-    if (phase.stage === "replace_retract") {
+    const manualPick =
+      phase.stage === "picking" && this.byCrane.get(crane.id)!.manual;
+    if (phase.stage === "replace_retract" || emptyRemoved || manualPick) {
       const partialRefill =
         !!this.workflow &&
         cycle.kind === "refill" &&
         this.taskFor(crane).confirmed_micro <
           this.taskFor(crane).requested_micro;
-      this.move(crane, load.address, "TOTE_RETURN");
+      if (!emptyRemoved) {
+        const inbound = this.pool && cycle.kind === "refill";
+        if (this.pool) this.pool.setPlaced(load, true);
+        if (inbound) this.totals.replenishments++;
+        this.move(
+          crane,
+          load.address,
+          inbound
+            ? "PUTAWAY_CONFIRMED"
+            : this.byCrane.get(crane.id)!.manual
+              ? "PICK_FACE_CONFIRMED"
+              : "TOTE_RETURN",
+        );
+      } else {
+        cycle.phases.length = cycle.index + 1;
+        phase.end = this.now;
+      }
       for (const sourceRow of this.workflow ? [] : cycle.completed) {
         this.sink.line(sourceRow, 0, "completed");
         this.totals.completed++;
@@ -905,6 +1098,13 @@ export class AsrsEngine {
               .reduce((n, l) => safeSum(n, l.remaining), 0) / load.initial,
           );
         crane.queue.unshift(cycle.group);
+        if (this.noPick.size)
+          for (const candidate of this.bySku.get(load.sku)!)
+            if (
+              this.pool?.get(candidate).placed &&
+              this.loads[candidate.id].quantity
+            )
+              this.noPick.delete(candidate.crane);
         crane.work += cycle.group.estimate;
         if (this.storage[load.sku] === 0)
           this.refill(load.sku, cycle.group.lines[cycle.group.index]);
@@ -925,6 +1125,7 @@ export class AsrsEngine {
       if (this.workflow) {
         const task = this.tasks[this.taskId(cycle.id, cycle.kind)];
         task.state = "completed";
+        if (task.load_id) task.tote_revision = state.revision;
         task.revision++;
         task.action = null;
         this.sink.task?.(task);
@@ -966,8 +1167,15 @@ export class AsrsEngine {
       if (!this.events.length) return;
     }
     const event = this.pop();
+    this.utilization.advance(event.at, this.cranes);
     this.now = event.at;
-    if (event.type === "day") this.release(event.id);
+    if (event.type === "day")
+      this.release(
+        event.id,
+        this.orders(event.id).filter(
+          (l) => l.source_row <= (this.workflow?.initial_last_row ?? Infinity),
+        ),
+      );
     if (event.type === "phase") {
       const crane = this.cranes.find((c) => c.id === event.id)!;
       if (!this.workflow || !this.awaitConfirmation(crane)) this.phase(crane);
@@ -984,6 +1192,7 @@ export class AsrsEngine {
   advanceClock(at: number) {
     if (!Number.isFinite(at) || at < this.now || at > this.nextTime)
       throw new Error("Simulation clock cannot skip unprocessed events");
+    this.utilization.advance(at, this.cranes);
     this.now = at;
   }
   private taskId(cycle: string, kind: string) {
@@ -993,6 +1202,7 @@ export class AsrsEngine {
     return this.tasks[this.taskId(crane.cycle!.id, crane.cycle!.kind)];
   }
   private saveTask(task: StationTask) {
+    if (task.load_id) task.tote_revision = this.loads[task.load_id].revision;
     this.sink.task?.(structuredClone(task));
   }
   private createTask(crane: CraneState) {
@@ -1033,7 +1243,8 @@ export class AsrsEngine {
       cycle_id: cycle.id,
       station_id: this.byCrane.get(crane.id)!.workstation,
       crane_id: crane.id,
-      tote_id: load.id,
+      tote_id: this.pool?.get(load).barcode ?? load.id,
+      ...(this.pool ? { ...this.pool.identity(load), load_id: load.id } : {}),
       sku: load.sku,
       kind: cycle.kind,
       state: "travelling_to_pickup",
@@ -1049,6 +1260,31 @@ export class AsrsEngine {
       before_micro: state.quantity,
       after_micro: state.quantity,
     };
+    if (this.pool && cycle.group && available === 0) {
+      const cause = cycle.group.lines.find(
+        (l) => l.source_row === lines.at(-1)!.source_row,
+      )!;
+      this.preparing[load.id] = {
+        load: load.id,
+        ready: 0,
+        cause,
+        external: false,
+      };
+      this.log(
+        "PREPARATION_REQUESTED",
+        load,
+        load.initial,
+        0,
+        0,
+        0,
+        cause,
+        "RECEIVING",
+        task.station_id,
+        crane.id,
+        cycle.id,
+      );
+      this.reserveSupply(this.preparing[load.id]);
+    }
     this.tasks[task.id] = task;
     this.saveTask(task);
     this.log(
@@ -1065,16 +1301,42 @@ export class AsrsEngine {
       cycle.id,
     );
   }
+  // Sample replay may consume the last units of a partially filled tote
+  // even when this wave alone would not justify a full reserve tote.
+  missingDeliveries() {
+    const needed = new Map<string, number>();
+    for (const c of this.cranes)
+      for (const r of c.refills) {
+        if (r.quantity) continue;
+        const load = this.byLoad.get(r.load)!;
+        needed.set(load.sku, safeSum(needed.get(load.sku) ?? 0, load.initial));
+      }
+    const deliveries = [];
+    for (const [sku, demand] of needed) {
+      const lot = this.supplyLots[sku]?.find((b) => b.lot === "RESERVE");
+      const quantity = demand - (lot ? lot.quantity - lot.reserved : 0);
+      if (quantity > 0) deliveries.push({ sku, quantity });
+    }
+    return deliveries;
+  }
   private reserveSupply(request: Refill) {
     if (request.quantity) return;
     const load = this.byLoad.get(request.load)!,
       available =
         (this.receiving[load.sku] ?? 0) - (this.supplyReserved[load.sku] ?? 0);
     const quantity = Math.min(
-      load.initial - this.loads[load.id].quantity,
+      this.pool ? load.initial : load.initial - this.loads[load.id].quantity,
       available,
     );
-    if (quantity <= 0) return;
+    if (quantity <= 0 || (this.pool && quantity < load.initial)) return;
+    if (this.pool) {
+      const batch = this.supplyLots[load.sku]?.find(
+        (b) => b.quantity - b.reserved >= quantity,
+      );
+      if (!batch) return;
+      batch.reserved += quantity;
+      request.lot = batch.lot;
+    }
     request.quantity = quantity;
     request.ready = this.now + this.settings.replenishment_lead_seconds;
     this.supplyReserved[load.sku] = safeSum(
@@ -1094,6 +1356,9 @@ export class AsrsEngine {
       load.address,
       load.crane,
       "",
+      "",
+      load.sku,
+      request.lot,
     );
     this.push({ type: "wake", at: request.ready, id: load.crane });
   }
@@ -1103,7 +1368,7 @@ export class AsrsEngine {
     extra: Row = {},
   ) {
     const task = this.taskFor(crane),
-      tote = this.loads[task.tote_id];
+      tote = this.loads[task.load_id ?? task.tote_id];
     task.revision++;
     const request_id = `${task.id}:${task.revision}:${command}`;
     task.action = {
@@ -1118,6 +1383,7 @@ export class AsrsEngine {
         reason: extra.reason || "Automatic simulated station confirmation",
         station_id: task.station_id,
         tote_id: task.tote_id,
+        ...(this.pool ? { slot_id: task.slot_id } : {}),
         sku: task.sku,
         expected_task_revision: task.revision,
         expected_tote_revision: tote.revision,
@@ -1126,7 +1392,7 @@ export class AsrsEngine {
     this.saveTask(task);
     this.log(
       "WORK_INSTRUCTION",
-      this.byLoad.get(task.tote_id)!,
+      this.byLoad.get(task.load_id ?? task.tote_id)!,
       0,
       0,
       0,
@@ -1134,7 +1400,7 @@ export class AsrsEngine {
       crane.cycle!.group?.lines[crane.cycle!.group!.index] ??
         crane.cycle!.refill?.cause ??
         null,
-      this.loads[task.tote_id].location,
+      this.loads[task.load_id ?? task.tote_id].location,
       task.station_id,
       crane.id,
       task.cycle_id,
@@ -1151,7 +1417,7 @@ export class AsrsEngine {
     const step =
       stage === "extract_retract"
         ? "pickup"
-        : stage === "to_workstation"
+        : stage === "to_workstation" || stage === "manual_arrival"
           ? "station_arrival"
           : stage === "replace_retract"
             ? "return"
@@ -1164,11 +1430,25 @@ export class AsrsEngine {
     }
     if (stage === "picking" || stage === "replenishing") {
       cycle.waiting = true;
-      if (task.verified_micro === null) {
+      if (this.pool && stage === "replenishing") {
+        task.state = "awaiting_replacement";
+        this.setAction(crane, "confirm-replacement", {
+          lot: task.lot,
+          gross_weight_kg:
+            (task.requested_micro / 1e6) *
+            this.byLoad.get(cycle.load)!.spec!.requirements.max_item_weight,
+          previous_tote_id: task.previous_tote_id,
+          source_position_id: "RECEIVING:" + task.sku,
+          expected_source_revision: this.supplyRevisions[task.sku] ?? 1,
+          added_quantity: exactQuantity(task.requested_micro),
+        });
+      } else if (task.verified_micro === null) {
         task.state = "awaiting_verification";
         if (!task.action)
           this.setAction(crane, "verify-stock", {
-            observed_quantity: exactQuantity(this.loads[task.tote_id].quantity),
+            observed_quantity: exactQuantity(
+              this.loads[task.load_id ?? task.tote_id].quantity,
+            ),
           });
       } else if (stage === "picking") {
         task.state = "awaiting_pick_confirmation";
@@ -1178,7 +1458,8 @@ export class AsrsEngine {
             picked_quantity: exactQuantity(l.requested_micro),
           })),
           remaining_quantity: exactQuantity(
-            this.loads[task.tote_id].quantity - task.requested_micro,
+            this.loads[task.load_id ?? task.tote_id].quantity -
+              task.requested_micro,
           ),
         });
       } else {
@@ -1188,7 +1469,8 @@ export class AsrsEngine {
           expected_source_revision: this.supplyRevisions[task.sku] ?? 1,
           added_quantity: exactQuantity(task.requested_micro),
           resulting_quantity: exactQuantity(
-            this.loads[task.tote_id].quantity + task.requested_micro,
+            this.loads[task.load_id ?? task.tote_id].quantity +
+              task.requested_micro,
           ),
         });
       }
@@ -1205,11 +1487,13 @@ export class AsrsEngine {
       if (
         action &&
         task.state !== "blocked" &&
-        (action.body as TaskCommand).command === "confirm-refill" &&
+        ["confirm-refill", "confirm-replacement"].includes(
+          (action.body as TaskCommand).command,
+        ) &&
         (action.body as Row).expected_source_revision !==
           (this.supplyRevisions[task.sku] ?? 1)
       )
-        this.setAction(crane, "confirm-refill", {
+        this.setAction(crane, (action.body as TaskCommand).command, {
           ...action.body,
           expected_source_revision: this.supplyRevisions[task.sku] ?? 1,
         });
@@ -1226,6 +1510,23 @@ export class AsrsEngine {
         };
       }
     }
+  }
+  // Read one instruction at a time. A confirmation can change the supply
+  // revision and replace another crane's instruction for the same SKU.
+  readyAction(): DeviceAction | undefined {
+    for (const crane of this.cranes) {
+      if (!crane.cycle) continue;
+      const task = this.taskFor(crane);
+      if (
+        task.state !== "blocked" &&
+        task.action &&
+        task.action.ready_at <= this.now
+      )
+        return task.action;
+    }
+    return Object.values(this.returnActions).find(
+      (a) => a.ready_at <= this.now,
+    );
   }
   actions(): DeviceAction[] {
     return [
@@ -1248,12 +1549,15 @@ export class AsrsEngine {
   stock() {
     return this.model.loads.map((load) => ({
       id: load.id,
+      ...(this.pool?.identity(load) ?? {}),
       sku: load.sku,
       location: this.loads[load.id].location,
       quantity_micro: this.loads[load.id].quantity,
       reserved_micro: this.loads[load.id].reserved,
       available_micro:
-        this.loads[load.id].quantity - this.loads[load.id].reserved,
+        this.pool && !this.pool.get(load).placed
+          ? 0
+          : this.loads[load.id].quantity - this.loads[load.id].reserved,
       revision: this.loads[load.id].revision,
       initial_micro: load.initial,
     }));
@@ -1278,7 +1582,9 @@ export class AsrsEngine {
     task.verified_micro = null;
     task.state = "awaiting_verification";
     this.setAction(crane, "verify-stock", {
-      observed_quantity: exactQuantity(this.loads[task.tote_id].quantity),
+      observed_quantity: exactQuantity(
+        this.loads[task.load_id ?? task.tote_id].quantity,
+      ),
     });
   }
   command(
@@ -1290,13 +1596,16 @@ export class AsrsEngine {
     this.require(task, "Task is not active");
     const crane = this.cranes.find((c) => c.id === task.crane_id)!,
       cycle = crane.cycle!,
-      load = this.byLoad.get(task.tote_id)!,
+      load = this.byLoad.get(task.load_id ?? task.tote_id)!,
       tote = this.loads[load.id];
     this.require(
       command.station_id === task.station_id &&
         command.tote_id === task.tote_id &&
-        command.sku === task.sku,
-      "Station, tote or SKU does not match this task",
+        command.sku === task.sku &&
+        (!this.pool ||
+          (command.slot_id === task.slot_id &&
+            command.tote_id === this.pool.get(load).barcode)),
+      "Station, tote or SKU does not match this task or slot",
     );
     this.require(
       command.expected_task_revision === task.revision &&
@@ -1321,6 +1630,18 @@ export class AsrsEngine {
     const oldAction = task.action;
     task.action = null;
     if (command.command === "confirm-movement") {
+      if (this.pool && command.step === "return") {
+        this.require(
+          this.pool.owns(load, task.slot_id, task.tote_id) &&
+            tote.location === "TRANSIT:" + crane.id,
+          "Check the scanned destination and tote before placement",
+        );
+        if (cycle.kind === "refill")
+          this.require(
+            task.confirmed_micro === task.requested_micro,
+            "Missing verified replacement",
+          );
+      }
       this.require(
         command.step === (oldAction!.body as Row).step,
         "Unexpected movement step",
@@ -1460,16 +1781,99 @@ export class AsrsEngine {
         crane.id,
         cycle.id,
       );
-      this.move(crane, `TRANSIT:${crane.id}`, "WORKSTATION_DEPARTURE");
-      cycle.waiting = false;
-      this.phase(crane);
-      if (this.storage[load.sku] < this.model.buffers[load.sku])
-        this.refill(load.sku, cycle.group!.lines.at(-1)!);
-    } else if (command.command === "confirm-refill") {
+      if (this.pool && tote.quantity === 0) {
+        task.state = "awaiting_empty_removal";
+        this.setAction(crane, "confirm-empty", { observed_quantity: "0" });
+      } else {
+        const prep = this.preparing[load.id];
+        if (prep?.quantity) {
+          this.supplyLots[load.sku].find((b) => b.lot === prep.lot)!.reserved -=
+            prep.quantity;
+          this.supplyReserved[load.sku] -= prep.quantity;
+          this.supplyRevisions[load.sku]++;
+          this.log(
+            "SUPPLY_RESERVATION_RELEASED",
+            load,
+            prep.quantity,
+            0,
+            0,
+            0,
+            prep.cause,
+            "RECEIVING",
+            "RECEIVING",
+            crane.id,
+            cycle.id,
+            "Partial pick",
+            load.sku,
+            prep.lot,
+          );
+        }
+        delete this.preparing[load.id];
+        if (!this.byCrane.get(crane.id)!.manual)
+          this.move(crane, `TRANSIT:${crane.id}`, "WORKSTATION_DEPARTURE");
+        cycle.waiting = false;
+        this.phase(crane);
+        if (this.storage[load.sku] < this.model.buffers[load.sku])
+          this.refill(load.sku, cycle.group!.lines.at(-1)!);
+      }
+    } else if (command.command === "confirm-empty") {
       this.require(
-        task.verified_micro === tote.quantity,
-        "Stock must be verified before refilling",
+        this.pool &&
+          tote.quantity === 0 &&
+          this.quantity(command.observed_quantity) === 0,
+        "Confirm an empty tote before removal",
       );
+      this.move(crane, "EMPTY_POOL", "EMPTY_REMOVED");
+      this.pool.remove(load);
+      crane.refills.push(
+        this.preparing[load.id] ?? {
+          load: load.id,
+          ready: 0,
+          external: false,
+          cause: cycle.group!.lines.at(-1)!,
+        },
+      );
+      delete this.preparing[load.id];
+      this.phase(crane, true);
+    } else if (
+      command.command === "confirm-refill" ||
+      command.command === "confirm-replacement"
+    ) {
+      if (command.command === "confirm-replacement") {
+        this.require(
+          this.pool?.owns(load, task.slot_id, task.tote_id),
+          "Replacement slot reservation changed",
+        );
+        this.require(
+          this.pool &&
+            command.lot === task.lot &&
+            command.lot === cycle.refill?.lot,
+          "Verify the reserved lot",
+        );
+        this.require(
+          Number.isFinite(command.gross_weight_kg) &&
+            command.gross_weight_kg > 0 &&
+            (task.mode !== "asrs" ||
+              command.gross_weight_kg <=
+                Number(this.pool.plan.machine.max_item_weight ?? Infinity) +
+                  1e-9),
+          "Gross weight outside machine limits",
+        );
+        this.require(
+          this.pool &&
+            command.previous_tote_id === task.previous_tote_id &&
+            command.previous_tote_id !== task.tote_id &&
+            !this.pool.get(load).placed &&
+            tote.quantity === 0 &&
+            this.quantity(command.added_quantity) === task.requested_micro &&
+            this.supplyReserved[load.sku] >= task.requested_micro,
+          "Invalid replacement tote or quantity",
+        );
+      } else
+        this.require(
+          task.verified_micro === tote.quantity,
+          "Stock must be verified before refilling",
+        );
       this.require(
         command.source_position_id === `RECEIVING:${load.sku}` &&
           command.expected_source_revision ===
@@ -1485,12 +1889,28 @@ export class AsrsEngine {
       );
       this.require(
         tote.quantity + quantity <= load.initial &&
-          this.quantity(command.resulting_quantity) ===
-            tote.quantity + quantity,
+          (command.command === "confirm-replacement" ||
+            this.quantity(command.resulting_quantity) ===
+              tote.quantity + quantity),
         "Refill exceeds tote capacity or count does not reconcile",
       );
       task.before_micro = tote.quantity;
       task.supply_before_micro = this.receiving[load.sku];
+      if (this.pool) {
+        const lot = this.supplyLots[load.sku].find(
+          (b) => b.lot === cycle.refill?.lot,
+        );
+        this.require(
+          lot && lot.reserved >= quantity && lot.quantity >= quantity,
+          "Insufficient reserved lot",
+        );
+        lot.reserved -= quantity;
+        lot.quantity -= quantity;
+        if (!lot.quantity)
+          this.supplyLots[load.sku] = this.supplyLots[load.sku].filter(
+            (b) => b.quantity,
+          );
+      }
       this.receiving[load.sku] -= quantity;
       task.supply_after_micro = this.receiving[load.sku];
       this.supplyReserved[load.sku] -= task.requested_micro;
@@ -1501,9 +1921,9 @@ export class AsrsEngine {
       task.confirmed_micro = quantity;
       task.after_micro = tote.quantity;
       task.state = "returning";
-      if (quantity) this.totals.replenishments++;
+      if (quantity && !this.pool) this.totals.replenishments++;
       this.log(
-        "REFILL_CONFIRMED",
+        this.pool ? "REPLACEMENT_PACKED" : "REFILL_CONFIRMED",
         load,
         quantity,
         0,
@@ -1568,7 +1988,11 @@ export class AsrsEngine {
       this.require(task.state === "blocked", "Task is not blocked");
       if (command.resolution === "adjust_count") {
         this.require(
-          tote.location === task.station_id,
+          this.pool
+            ? cycle.kind === "pick" &&
+                task.resume_state === "awaiting_verification" &&
+                (task.mode === "manual" || tote.location === task.station_id)
+            : tote.location === task.station_id,
           "Count adjustments require the tote at its station",
         );
         const observed = this.quantity(command.observed_quantity);
@@ -1653,7 +2077,11 @@ export class AsrsEngine {
             (oldAction.body as TaskCommand).command,
             oldAction.body,
           );
-        else if (tote.location === task.station_id)
+        else if (
+          tote.location === task.station_id ||
+          (task.mode === "manual" &&
+            task.resume_state === "awaiting_verification")
+        )
           this.beginVerification(crane);
         else {
           cycle.waiting = false;
@@ -1689,7 +2117,7 @@ export class AsrsEngine {
       task_id: task.id,
       state: task.state,
       task_revision: task.revision,
-      tote_id: tote ? load.id : "",
+      tote_id: task.tote_id,
       tote_revision: tote.revision,
       tote_quantity: exactQuantity(tote.quantity),
       confirmed_quantity: exactQuantity(task.confirmed_micro),
@@ -1725,6 +2153,11 @@ export class AsrsEngine {
     this.require(
       !command.kind || ["receipt", "return"].includes(command.kind),
       "Invalid receipt kind",
+    );
+    const lot = command.lot ?? "RESERVE";
+    this.require(
+      typeof lot === "string" && lot.trim() !== "" && lot.length <= 120,
+      "Invalid receipt lot",
     );
     let source: SimulationOrder | null = null;
     if (command.kind === "return") {
@@ -1763,6 +2196,13 @@ export class AsrsEngine {
       request_id: command.request_id,
       reason: command.reason,
     };
+    if (this.pool) {
+      const batches = (this.supplyLots[sku] ??= []);
+      const batch = batches.find((b) => b.lot === lot);
+      if (batch) batch.quantity = safeSum(batch.quantity, quantity);
+      else batches.push({ lot, quantity, reserved: 0 });
+      this.audit.lot = lot;
+    }
     this.receiving[sku] = safeSum(this.receiving[sku] ?? 0, quantity);
     this.supplyRevisions[sku] = revision + 1;
     this.log(
@@ -1780,6 +2220,7 @@ export class AsrsEngine {
       "",
       sku,
     );
+    delete this.audit.lot;
     if (source || (this.storage[sku] ?? 0) < (this.model.buffers[sku] ?? 0))
       this.refill(sku, source, false);
     this.dispatch();
@@ -1799,7 +2240,11 @@ export class AsrsEngine {
     });
     return {
       version: this.workflow ? 3 : 2,
+      utilization: this.utilization.snapshot(),
       workflow: this.workflow,
+      pool: this.pool?.state,
+      preparing: this.preparing,
+      supply_lots: this.supplyLots,
       tasks: this.tasks,
       supply_reserved: this.supplyReserved,
       supply_revisions: this.supplyRevisions,
@@ -1851,6 +2296,34 @@ export class AsrsEngine {
       simulation_time_local: this.timestamp(),
       totals: this.totals,
       onhand_micro: onhand,
+      empty_totes: this.pool?.state.empty,
+      supply_lots: this.pool && this.supplyLots,
+      placements:
+        this.pool &&
+        this.model.loads.map((l) => {
+          const h = this.pool!.get(l);
+          return [h.slot, h.barcode, h.placed];
+        }),
+      exchanges:
+        this.pool &&
+        this.cranes.flatMap((c) =>
+          c.refills.map((r) => {
+            const load = this.byLoad.get(r.load)!;
+            return {
+              load_id: load.id,
+              sku: load.sku,
+              ...this.pool!.identity(load),
+              required_micro: load.initial,
+              waiting_for: !r.quantity
+                ? "supply"
+                : r.ready > this.now
+                  ? "preparation"
+                  : this.pool!.get(load).slot === null
+                    ? "eligible slot or tote"
+                    : "transport",
+            };
+          }),
+        ),
       pending_events: this.events.length,
       event_sequence: this.eventId,
       tasks: Object.values(this.tasks),
@@ -1868,6 +2341,7 @@ export class AsrsEngine {
         return {
           id: c.id,
           workstation: this.byCrane.get(c.id)!.workstation,
+          manual: this.byCrane.get(c.id)!.manual,
           home: this.byCrane.get(c.id)!.home,
           position:
             cycle && this.workflow && this.taskFor(c).state === "blocked"
@@ -1891,11 +2365,17 @@ export class AsrsEngine {
                 ? "waiting_for_supply"
                 : "awaiting_replenishment"
               : "idle"),
+          tote_id:
+            cycle && this.pool
+              ? this.pool.get(this.byLoad.get(cycle.load)!).barcode
+              : cycle?.load,
           loaded:
-            cycle && this.workflow
-              ? this.loads[cycle.load].location !==
-                this.byLoad.get(cycle.load)!.address
-              : (phase?.loaded ?? false),
+            cycle && this.pool
+              ? this.loads[cycle.load].location.startsWith("TRANSIT:")
+              : cycle && this.workflow
+                ? this.loads[cycle.load].location !==
+                  this.byLoad.get(cycle.load)!.address
+                : (phase?.loaded ?? false),
           load_id: cycle?.load ?? "",
           sku: cycle ? this.byLoad.get(cycle.load)!.sku : "",
           kind: cycle?.kind ?? "",

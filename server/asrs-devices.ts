@@ -61,11 +61,8 @@ export class SimulatedDevices {
     if (!this.credential)
       this.credential = await this.warehouse.call("simulationDeviceKey");
     const prefix = `/api/v1/asrs/runs/${work.run_id}`;
-    const snapshot = await this.request(`${prefix}/snapshot`);
-    if (snapshot.status !== "running") return;
-    for (const action of (snapshot.state?.pending_actions ??
-      []) as DeviceAction[]) {
-      if (this.stopped || action.ready_at > snapshot.state.now) break;
+    for (const action of work.actions as DeviceAction[]) {
+      if (this.stopped) break;
       try {
         await this.worker.call(
           "actionAttempt",

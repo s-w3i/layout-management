@@ -1,4 +1,34 @@
 export type Row = Record<string, any>;
+
+// Older planning files may carry simulation defaults. Drop these without
+// modifying the source project or invalidating its geometry and assignments.
+export function planningProject(project: Row): Row {
+  if (
+    !project ||
+    !["replenishment_zones", "replenishment_strategy", "zone_modes"].some(
+      (key) => Object.hasOwn(project, key),
+    )
+  )
+    return project;
+  const { replenishment_zones, replenishment_strategy, zone_modes, ...layout } =
+    project;
+  return layout;
+}
+
+export function planningWorkspace<T extends Row>(state: T): T {
+  const project = planningProject(state.project);
+  const resultProject = planningProject(state.result?.project);
+  if (project === state.project && resultProject === state.result?.project)
+    return state;
+  return {
+    ...state,
+    project,
+    ...(state.result && {
+      result: { ...state.result, project: resultProject },
+    }),
+  };
+}
+
 export interface Settings extends Row {
   strategy: "basic" | "abc_affinity";
   minimum_stock_days: number;

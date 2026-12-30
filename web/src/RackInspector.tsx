@@ -185,9 +185,13 @@ export function RackInspector({
                                       ? ""
                                       : "unset-value"
                                 }
-                                title={origin || "Unset"}
+                                title={
+                                  origin || "Unset location flag defaults to No"
+                                }
                               >
-                                {display(value)}
+                                {value === undefined
+                                  ? "No (default)"
+                                  : display(value)}
                                 {origin && (
                                   <span className="sr-only"> · {origin}</span>
                                 )}
@@ -202,7 +206,7 @@ export function RackInspector({
               </div>
               <p className="inspector-legend">
                 <span className="local-value">Set here</span> Plain Yes or No is
-                inherited.
+                inherited. Unset flags default to No.
               </p>
             </>
           )}
