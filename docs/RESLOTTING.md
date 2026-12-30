@@ -45,6 +45,10 @@ CSV periods start at the earliest pending date. Weekly covers up to seven days, 
 
 Use **Data & inventory → Reslotting test history → Export seen CSV** to download the completed history with source labels. **Reset test environment** restores the selected system. **Reset both systems** restores both initial layouts, stock, supply, initial history and monthly schedules. Reset stops active test jobs, clears pending files and reviews, and retains completed simulation results in the archive.
 
+### Delete a saved simulation
+
+Expand **Simulation results and archive**. Beside **Download run JSON**, choose **Delete archive** for the result you want to remove. Check the system, dates and layout versions, then choose **Delete permanently** or **Cancel**. Deletion removes that result, its saved layouts and its comparison. The active layout, stock, order history, imported CSVs and other results stay unchanged. Download the JSON first if you need a copy.
+
 ## Where data comes from
 
 The baseline lives in `.data/reslotting/baseline/`. It is ignored by Git. The preparation script verifies the SHA-256 of the bundled workbook against the original imported order ledger. It opens the checkpointed source SQLite database read-only. It reads the saved AMR 326 and ASRS planning settings and item measurements, reconstructs daily demand and store baskets, then calls the native analyze, stock, generate and validate commands. The ASRS layout has three attribute groups and four physical storage levels. The AMR layout has three physical levels. Each uses its own saved stock settings.

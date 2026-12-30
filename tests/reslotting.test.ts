@@ -10,6 +10,7 @@ import {
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
 import {
   comparePerformance,
   exchangeBudget,
@@ -318,6 +319,70 @@ for (const system of ["amr", "asrs"] as const) {
     },
   );
 }
+test("Deleting one archive keeps the active test, other results and CSV history across restart", async (t) => {
+  const f = fixture();
+  t.after(f.cleanup);
+  let service = new Reslotting(f.root);
+  try {
+    const staged = await stageCsv(
+      service,
+      "amr",
+      "date,sku,quantity_ea\n2025-02-02,A,3",
+    );
+    service.submit("amr", {
+      action: "mock",
+      request: randomUUID(),
+      attempt: staged.attempt,
+      revision: staged.revision,
+    });
+    const csv = () => Buffer.concat([...service.export("amr")]);
+    const history = csv();
+    const ids = [randomUUID(), randomUUID(), randomUUID()];
+    const db = new DatabaseSync(join(f.root, "test.sqlite"));
+    try {
+      const insert = db.prepare("INSERT INTO periods VALUES (?,?,?,?)");
+      const baseline = fingerprint(readFileSync(join(f.dir, "manifest.json")));
+      for (const [i, id] of ids.entries()) {
+        const period = { id, start: "2025-02-02", comparison: { gross: 60 } };
+        insert.run(
+          id,
+          i === 2 ? "asrs" : "amr",
+          JSON.stringify(period),
+          JSON.stringify({ baseline, period }),
+        );
+      }
+    } finally {
+      db.close();
+    }
+    const amr = service.report("amr");
+    const asrs = service.report("asrs");
+    assert.throws(
+      () => service.deleteArchive("asrs", ids[0]),
+      /Archive not found/,
+    );
+    assert.deepEqual(service.report("amr"), amr);
+    assert.equal(service.archive("amr", ids[0]).period.comparison?.gross, 60);
+    assert.deepEqual(service.deleteArchive("amr", ids[0]), { deleted: ids[0] });
+    assert.throws(
+      () => service.deleteArchive("amr", ids[0]),
+      /Archive not found/,
+    );
+    service.close();
+    service = new Reslotting(f.root);
+    assert.deepEqual(service.report("amr"), {
+      ...amr,
+      periods: amr.periods.filter((p) => p.id !== ids[0]),
+    });
+    assert.deepEqual(service.report("asrs"), asrs);
+    assert.deepEqual(csv(), history);
+    assert.throws(() => service.archive("amr", ids[0]), /Unknown period/);
+    assert.throws(() => service.map("amr", ids[0]), /Unknown period/);
+    assert.equal(service.archive("amr", ids[1]).period.id, ids[1]);
+  } finally {
+    service.close();
+  }
+});
+
 test("Review holds across restart, guards retries, prevents stale approvals and resets cleanly", async (t) => {
   const f = fixture();
   t.after(f.cleanup);

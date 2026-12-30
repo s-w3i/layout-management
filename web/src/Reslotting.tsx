@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { api } from "./api";
 import { MapCanvas } from "./MapCanvas";
+import { DeleteRun } from "./DeleteRun";
 import {
   defaultPolicy,
   exchangeBudget,
@@ -398,10 +399,14 @@ function Result({
   period: p,
   s,
   act,
+  busy,
+  onDeleted,
 }: {
   period: Period;
   s: Report;
   act: Dispatch;
+  busy: boolean;
+  onDeleted: () => void;
 }) {
   const [inspect, setInspect] = useState(false);
   const m = p.metrics,
@@ -413,7 +418,17 @@ function Result({
           {p.start} – {previousDate(p.end)}{" "}
           {p.attempt !== s.attempt && "· Archived"}
         </h3>
-        <a href={base(s.system) + "/period?id=" + p.id}>Download run JSON</a>
+        <div className="rs-row">
+          <a href={base(s.system) + "/period?id=" + p.id}>Download run JSON</a>
+          <DeleteRun
+            archive
+            system={s.system === "amr" ? "AMR" : "ASRS"}
+            id={p.id}
+            label={`${p.start} – ${previousDate(p.end)} · Layout v${p.before} → v${p.version} · ${p.file?.name ?? p.id.slice(0, 8)}`}
+            disabled={busy || !!s.queued?.includes(p.id)}
+            onDeleted={onDeleted}
+          />
+        </div>
       </div>
       <p>
         {p.file?.name && p.file.name + " · "}Layout v{p.before} → v{p.version} ·{" "}
@@ -1054,7 +1069,24 @@ export default function Reslotting({
                 Simulation results and archive ({s.periods.length})
               </summary>
               {s.periods.map((p) => (
-                <Result key={p.id} period={p} s={s} act={act} />
+                <Result
+                  key={p.id}
+                  period={p}
+                  s={s}
+                  act={act}
+                  busy={busy}
+                  onDeleted={() =>
+                    setReport(
+                      (current) =>
+                        current && {
+                          ...current,
+                          periods: current.periods.filter(
+                            (saved) => saved.id !== p.id,
+                          ),
+                        },
+                    )
+                  }
+                />
               ))}
             </details>
           )}

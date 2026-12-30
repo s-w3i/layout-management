@@ -323,6 +323,10 @@ const server = createServer(async (req, res) => {
             "Prepare the test baseline with scripts/prepare-reslotting.py and restart this server.",
         });
       const system = test[1] === "amr" ? "amr" : "asrs";
+      if (req.method === "DELETE" && test[2] === "period") {
+        const id = safeId(url.searchParams.get("id") ?? "");
+        return send(res, 200, reslotting.deleteArchive(system, id));
+      }
       if (req.method === "GET") {
         if (test[2] === "example.csv") {
           const month = url.searchParams.get("month") ?? "";

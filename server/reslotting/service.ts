@@ -249,6 +249,17 @@ export class Reslotting {
   archive(system: System, id: string) {
     return this.saved(system, id);
   }
+  deleteArchive(system: System, id: string) {
+    if (this.active.has(system) || this.queue.get(system)?.includes(id))
+      conflict("Wait for the current job to finish before deleting this archive.");
+    // History and other simulations can still reference the same imported CSV.
+    const result = this.db
+      .prepare("DELETE FROM periods WHERE system=? AND id=?")
+      .run(system, id);
+    if (!result.changes)
+      throw Object.assign(new Error("Archive not found"), { status: 404 });
+    return { deleted: id };
+  }
   private launch(
     s: State,
     work: Work,
