@@ -2,9 +2,9 @@
 
 A web application for warehouse layout planning, inventory management and ASRS simulation. Generate and publish warehouse layouts, then run an automatic 3D warehouse demonstration with authenticated stock-confirmation APIs.
 
-## Reslotting test worktree
+## AMR and ASRS reslotting
 
-Use [the reslotting run guide](docs/RESLOTTING.md) for the separate AMR and ASRS test environment, manual review using the latest completed history, optional CSV tests and validation results. Start it with `./scripts/reslotting.sh`.
+Open **Warehouse Management → Reslotting** for manual review and optional CSV tests. The [reslotting guide](docs/RESLOTTING.md) covers baseline preparation, approval and validation. With the baseline installed, start the app as usual.
 
 ## Local setup prerequisites
 

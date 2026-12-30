@@ -2,14 +2,15 @@
 
 ## Run the trial
 
-Use the linked worktree on branch `reslotting`. The original `web-based` checkout stays at its own revision. All test data, generated files, caches, output and database files are local to the new worktree. The reslotting API never publishes a release or sends a command to equipment.
+Open **Warehouse Management → Reslotting** in the running app. The main checkout serves [AMR](http://127.0.0.1:4317/?reslotting=amr) and [ASRS](http://127.0.0.1:4317/?reslotting=asrs) on port 4317 by default. Once the baseline is installed, the normal launcher (`./scripts/run.sh`) includes reslotting. Test stock, history and layout changes stay in `.data/reslotting/` and never publish a release or send commands to equipment.
+
+For first-time preparation, stop the app and run the following from the checkout root. Preparation requires a checkpointed planning database with the matching order dataset and saved layouts described below. An optional first argument supplies a different source database.
 
 ```bash
-cd /home/usern/layout_generator-reslotting
 ./scripts/reslotting.sh
 ```
 
-Open [AMR](http://127.0.0.1:4328/?reslotting=amr) or [ASRS](http://127.0.0.1:4328/?reslotting=asrs). The launcher sets its own data directory. Set `RESLOTTING_PORT` to use another port. The normal AMR and ASRS simulation screens retain their existing workflows. Go to **Warehouse Management → Reslotting**.
+The launcher reuses an existing baseline. In a linked worktree it defaults to port 4328 and reads the main checkout’s planning database only for initial preparation. Each checkout has its own test database, CSV imports and archive. Set `RESLOTTING_PORT` to override the port.
 
 ## Generate a proposal manually
 
@@ -97,7 +98,7 @@ A pass requires at least as many fulfilled lines and picked units, no later fini
 
 The fixed-position ASRS engine releases daily store batches. Its trial reserve starts at the seven-month real unit volume for each assigned SKU. Both September layouts picked 2,395,434 units. Reserve and on-hand stock ran short by 1,401 units across SKUs 110505, 143381, 150455, 137562 and 101112. AMR uses the Method 1A dispatcher, confirmed simulated service, six robots, a 24-line dispatch window and unlimited WS6 supply. It uses directed free-flow travel estimates with acceleration and jack times. It excludes robot collision avoidance, turning delays and congestion. Compare each system to its own prior layout.
 
-## Reproduce or return to the original
+## Reproduce the validation
 
 The preparation step requires Python 3.10 or newer, the repository build prerequisites, the workbook and the saved planning database. The normal launcher reuses the frozen baseline. To rebuild independently, use a new data directory, build the native engine and run the following commands from the worktree.
 
@@ -105,10 +106,9 @@ The preparation step requires Python 3.10 or newer, the repository build prerequ
 export PATH="$PWD/.tools/node/bin:$PATH"
 npm test
 (cd amr-simulation && python3 -m unittest warehouse.test_method1a warehouse.test_utilization)
-DATA_DIR="$PWD/.data/rebuild" python3 scripts/prepare-reslotting.py ../layout_generator/.data/app.sqlite
+export DATA_DIR="$(mktemp -d "$PWD/.data/rebuild-XXXXXXXX")"
+python3 scripts/prepare-reslotting.py "$PWD/.data/app.sqlite"
 node scripts/check-reslotting.mjs
 ```
 
 The acceptance script copies the baseline into a new validation directory. It checks split orders, refills, manual approval with a staged CSV, mock completion, restart, cancellation, stale and repeated requests, two explicitly imported example periods per system, comparisons, export counts and reset. It prints the results path. No simulation from this script changes the interactive test.
-
-To return to the original version, stop the test launcher and use `/home/usern/layout_generator` on `web-based`. No branch switch, merge, database restore or deletion is necessary.
