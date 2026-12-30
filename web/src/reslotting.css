@@ -1,0 +1,221 @@
+.reslotting {
+  display: grid;
+  gap: 18px;
+  margin-bottom: 22px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.reslotting .rs-box {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  min-width: 0;
+  background: var(--surface);
+  padding: 22px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.reslotting h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 18px;
+  letter-spacing: -0.3px;
+}
+.reslotting p,
+.rs-line > span,
+.rs-positions small {
+  color: var(--muted);
+  font-size: 13px;
+}
+.rs-line,
+.rs-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.rs-line {
+  justify-content: space-between;
+}
+.rs-tag {
+  color: var(--green);
+  background: #e6f5ef;
+  font-size: 12px;
+  border-radius: 20px;
+  padding: 3px 10px;
+}
+.reslotting .rs-prompt {
+  border-color: #e8c084;
+  background: #fffaf1;
+}
+.rs-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-block: 1px solid var(--line);
+  padding-block: 14px;
+  gap: 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.rs-stats strong {
+  display: block;
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.rs-switch {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 8px;
+  background: #edf1f7;
+  gap: 3px;
+}
+.rs-switch button {
+  background: transparent;
+  border: 1px solid transparent;
+  padding: 6px 13px;
+  border-radius: 6px;
+  font-size: 13px;
+}
+.rs-switch button[aria-pressed="true"] {
+  color: var(--primary-dark);
+  background: white;
+  border-color: #dce4ef;
+  box-shadow: 0 1px 2px #1820360e;
+}
+.reslotting input,
+.reslotting select {
+  display: block;
+  min-height: 39px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: white;
+  border: 1px solid #d8dfea;
+  font-size: 13px;
+  color: var(--ink);
+}
+.reslotting details {
+  color: var(--muted);
+  font-size: 13px;
+}
+.reslotting details .rs-row {
+  margin-block: 12px;
+  align-items: flex-end;
+}
+.reslotting summary {
+  color: var(--primary-dark);
+  font-weight: 500;
+}
+.rs-box > .button {
+  justify-self: start;
+}
+.rs-preview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(230px, 0.39fr);
+  gap: 14px;
+}
+.rs-preview .map-shell {
+  min-width: 0;
+}
+.rs-preview .map-container {
+  height: 385px;
+}
+.rs-preview .map-heading {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.rs-positions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.rs-scroll {
+  overflow: auto;
+  max-height: 430px;
+}
+.rs-scroll button {
+  display: grid;
+  text-align: left;
+  width: 100%;
+  gap: 2px;
+  grid-template-columns: 1fr auto;
+  padding: 10px 8px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: white;
+  font-size: 12px;
+}
+.rs-scroll small {
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
+}
+.rs-scroll .changed {
+  background: #fff8ee;
+  border-left: 3px solid #d36a23;
+}
+.rs-scroll button:hover,
+.rs-active {
+  background: #edf4ff;
+}
+.rs-table {
+  max-height: 340px;
+  overflow: auto;
+}
+.rs-table table {
+  width: 100%;
+  font-size: 13px;
+  border-collapse: collapse;
+  text-align: left;
+}
+.rs-table th,
+.rs-table td {
+  padding: 10px;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+.rs-table th {
+  background: #f5f7fb;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+.rs-decision {
+  padding-top: 6px;
+}
+.reslotting .rs-warn {
+  color: #944413;
+}
+.reslotting .rs-good {
+  color: var(--green);
+}
+.reslotting a {
+  font-size: 13px;
+  color: var(--primary-dark);
+}
+@media (max-width: 1150px) {
+  .rs-preview {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .rs-scroll {
+    max-height: 205px;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(215px, 1fr));
+  }
+}
+@media (max-width: 750px) {
+  .rs-stats {
+    grid-template-columns: 1fr 1fr;
+  }
+  .reslotting .rs-box {
+    padding: 14px;
+  }
+  .rs-switch button {
+    padding-inline: 7px;
+  }
+}
+.rs-stats > div:last-child strong {
+  text-transform: capitalize;
+}

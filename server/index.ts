@@ -8,6 +8,8 @@ import { Storage } from "./storage.js";
 import { management } from "./management.js";
 import { AmrSimulation } from "./amr.js";
 import { exportUtilization } from "./utilization-export.js";
+import { openReslotting } from "./reslotting/service.js";
+import { Readable } from "node:stream";
 import { AsrsApi } from "./asrs.js";
 import { createReadStream, createWriteStream } from "node:fs";
 import { readFile, mkdir, stat, unlink } from "node:fs/promises";
@@ -40,6 +42,7 @@ if (!Number.isInteger(port) || port < 1 || port > 65535)
 const asrs = new AsrsApi(storage, data, `http://127.0.0.1:${port}`);
 await asrs.ready;
 const amr = new AmrSimulation(root, data);
+const reslotting = openReslotting(data);
 type Job = {
   id: string;
   status: "queued" | "running" | "complete" | "failed" | "cancelled";
@@ -287,6 +290,62 @@ const server = createServer(async (req, res) => {
     ) {
       send(res, 403, { error: "Cross-origin requests are not allowed" });
       return;
+    }
+    if (req.method === "GET" && url.pathname === "/api/reslotting/windows") {
+      const windows = reslotting
+        ? (["amr", "asrs"] as const).flatMap((system) => {
+            const { stage, start, attempt, revision, job } =
+              reslotting.report(system);
+            return (stage === "waiting" || stage === "review") && !job
+              ? [{ system, stage, start, attempt, revision }]
+              : [];
+          })
+        : [];
+      return send(res, 200, { available: !!reslotting, windows });
+    }
+    const test =
+      /^\/api\/reslotting\/(amr|asrs)(?:\/(map|seen.csv|period))?$/.exec(
+        url.pathname,
+      );
+    if (test) {
+      if (!reslotting)
+        return send(res, 404, {
+          error:
+            "Prepare the test baseline with scripts/prepare-reslotting.py and restart this server.",
+        });
+      const system = test[1] === "amr" ? "amr" : "asrs";
+      if (req.method === "GET") {
+        if (test[2] === "seen.csv") {
+          res.writeHead(200, {
+            "Content-Type": "text/csv;charset=utf-8",
+            "Cache-Control": "no-store",
+            "Content-Disposition": `attachment; filename="${system}-seen.csv"`,
+          });
+          await pipeline(Readable.from(reslotting.export(system)), res);
+          return;
+        }
+        if (test[2] === "period") {
+          const id = safeId(url.searchParams.get("id") ?? "");
+          res.setHeader(
+            "Content-Disposition",
+            `attachment; filename="${system}-${id}.json"`,
+          );
+          return send(res, 200, reslotting.archive(system, id));
+        }
+        return send(
+          res,
+          200,
+          test[2] === "map"
+            ? reslotting.map(
+                system,
+                url.searchParams.get("period") ?? undefined,
+              )
+            : reslotting.report(system),
+        );
+      }
+      if (req.method === "POST" && !test[2] && !stopping)
+        return send(res, 200, reslotting.submit(system, await body(req, 4096)));
+      return send(res, 405, { error: "Unsupported action" });
     }
     if (url.pathname.startsWith("/api/amr/")) {
       const route = `${req.method} ${url.pathname}`;
@@ -747,6 +806,7 @@ server.on("close", () => {
 const shutdown = async () => {
   if (stopping) return;
   stopping = true;
+  reslotting?.close();
   for (const job of geometryPreviews) job.cancel?.();
   const saves: Promise<unknown>[] = [];
   for (const job of jobs.values())

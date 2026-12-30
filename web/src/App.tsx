@@ -44,6 +44,8 @@ import { StockSizing, rackTotal } from "./StockSizing";
 import { StorageSettings } from "./StorageSettings";
 import { WarehouseStep } from "./WarehouseStep";
 import LayoutViewer from "./LayoutViewer";
+import Reslotting, { WindowNotice } from "./Reslotting";
+import type { System } from "../../shared/reslotting";
 import InventoryOperations from "./InventoryOperations";
 import DataManagement from "./DataManagement";
 import AmrSimulation from "./AmrSimulation";
@@ -188,9 +190,20 @@ export default function App() {
     [geometryError, setGeometryError] = useState("");
   const [geometryUpdating, setGeometryUpdating] = useState(false);
   const [area, setArea] = useState("history");
+  const [testSystem, setTestSystem] = useState<System>("amr");
+  const openReslotting = () => {
+    setArea("reslotting");
+    setError("");
+    setTimeout(() => titleRef.current?.focus(), 0);
+  };
   const [operationsOpened, setOperationsOpened] = useState(false);
   const [simulationOpened, setSimulationOpened] = useState(false);
   useEffect(() => {
+    if (ready && new URLSearchParams(window.location.search).has("reslotting")) {
+      setArea("reslotting");
+      setTestSystem(new URLSearchParams(window.location.search).get("reslotting") === "asrs" ? "asrs" : "amr");
+      return;
+    }
     if (ready && new URLSearchParams(window.location.search).has("amr")) {
       setArea("amr");
       return;
@@ -878,6 +891,12 @@ export default function App() {
               <small>Records, releases & API</small>
             </span>
           </button>
+          <button type="button" aria-label="Reslotting" title="Reslotting"
+            className={`step-link ${area === "reslotting" ? "current" : ""}`}
+            aria-pressed={area === "reslotting"} onClick={openReslotting}>
+            <span className="step-number"><RefreshCw size={17} aria-hidden="true" /></span>
+            <span><strong>Reslotting</strong><small>Review changes & replay</small></span>
+          </button>
         </nav>
         <nav className="operations-nav" aria-label="Inventory tools">
           <button
@@ -965,6 +984,7 @@ export default function App() {
                 ? "AMR simulation"
                 : area === "simulation"
                 ? "ASRS simulation"
+                : area === "reslotting" ? "Reslotting"
                 : area === "management"
                   ? "Data & inventory"
                   : area === "operations"
@@ -1023,6 +1043,10 @@ export default function App() {
           </div>
         </header>
         <main id="main-content" className="main-content">
+          {area !== "reslotting" && <WindowNotice open={system => {
+            setTestSystem(system);
+            openReslotting();
+          }} />}
           <div
             className={`page-intro ${area === "simulation" ? "simulation-intro" : ""}`}
           >
@@ -1032,7 +1056,7 @@ export default function App() {
                   "HISTORICAL DATA & ANALYSIS"
                 ) : area === "simulation" ? (
                   "ASRS SIMULATION"
-                ) : area === "management" ? (
+                ) : area === "management" || area === "reslotting" ? (
                   "WAREHOUSE MANAGEMENT"
                 ) : area === "operations" ? (
                   "LAYOUT SCENARIOS"
@@ -1050,6 +1074,7 @@ export default function App() {
                   ? historyNames[historyView]
                   : area === "simulation"
                     ? "ASRS simulation"
+                    : area === "reslotting" ? "Layout reslotting"
                     : area === "management"
                       ? "Prepare data. Publish with confidence."
                       : area === "operations"
@@ -1061,6 +1086,7 @@ export default function App() {
                   ? "Prepare historical demand, explore SKU relationships and resolve missing data before warehouse generation."
                   : area === "simulation"
                     ? "Watch the warehouse and follow task progress in real time."
+                    : area === "reslotting" ? "Review proposed exchanges, test them on generated orders and compare performance."
                     : area === "management"
                       ? "Manage warehouse records and operational stock, then provide versioned data to external systems."
                       : area === "operations"
@@ -1068,7 +1094,7 @@ export default function App() {
                         : headings[step][1]}
               </p>}
             </div>
-            {area !== "amr" && area !== "simulation" && area !== "history" && (
+            {area !== "amr" && area !== "simulation" && area !== "reslotting" && area !== "history" && (
               <div className="intro-right">
                 <Badge tone={w.result ? "green" : ""}>
                   {w.result ? (
@@ -2273,6 +2299,10 @@ export default function App() {
                 />
               )}
             </div>
+            {(area === "reslotting" || area === "management") && (
+              <Reslotting system={testSystem} setSystem={setTestSystem}
+                dataOnly={area === "management"} open={openReslotting} />
+            )}
             {area === "management" && (
               <DataManagement
                 unassignedLoads={w.result?.validation?.unassigned_loads ?? 0}

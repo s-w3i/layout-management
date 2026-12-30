@@ -140,7 +140,16 @@ export class AsrsEngine {
     private readonly sink: SimulationSink,
     checkpoint?: Row,
     readonly workflow?: WorkflowOptions,
+    // Offline, fixed-position period replay. Targets remain independent of actual stock.
+    private readonly periodOpening?: {
+      balances: Record<string, number>;
+      delay?: number;
+      supply: Record<string, number>;
+      positions?: Record<string, number[]>;
+    },
   ) {
+    if (periodOpening && (checkpoint || workflow || model.putaway))
+      throw new Error("Period opening requires a fresh fixed-position run");
     this.workflow = checkpoint?.workflow ?? workflow;
     if (model.putaway) {
       if (!this.workflow || (checkpoint && !checkpoint.pool))
@@ -163,7 +172,7 @@ export class AsrsEngine {
     }
     this.cranes = model.cranes.map((c) => ({
       id: c.id,
-      position: c.home,
+      position: (periodOpening?.positions?.[c.id] as Vec3 | undefined) ?? c.home,
       queue: [],
       work: 0,
       refills: [],
@@ -240,31 +249,40 @@ export class AsrsEngine {
       }
     } else {
       for (const load of model.loads) {
+        const opening = periodOpening ? periodOpening.balances[load.id] : load.initial;
+        if (!Number.isSafeInteger(opening) || opening < 0 || opening > load.initial)
+          throw new Error("Invalid opening quantity for " + load.id);
         this.loads[load.id] = {
-          quantity: load.initial,
+          quantity: opening,
           location: load.address,
           revision: 1,
           reserved: 0,
         };
         this.storage[load.sku] = safeSum(
           this.storage[load.sku] ?? 0,
-          load.initial,
+          opening,
         );
-        this.totals.opening = safeSum(this.totals.opening, load.initial);
+        this.totals.opening = safeSum(this.totals.opening, opening);
         this.log(
           "OPENING",
           load,
-          load.initial,
-          load.initial,
-          load.initial,
+          opening,
+          opening,
+          opening,
           0,
           null,
           "EXTERNAL",
           load.address,
           "",
           "",
-          "Published assigned quantity; simulation opening stock",
+          periodOpening ? "Carried opening balance" : "Published assigned quantity; simulation opening stock",
         );
+      }
+      if (periodOpening) {
+        for (const [sku, quantity] of Object.entries(periodOpening.supply)) {
+          this.receiving[sku] = quantity;
+          this.totals.opening = safeSum(this.totals.opening, quantity);
+        }
       }
       if (this.workflow) {
         for (const [sku, quantity] of Object.entries(
@@ -297,7 +315,7 @@ export class AsrsEngine {
           type: "day",
           at: this.workflow
             ? 0
-            : (Date.parse(date + "T00:00:00Z") - this.epoch) / 1000,
+            : Math.max(periodOpening?.delay ?? 0, (Date.parse(date + "T00:00:00Z") - this.epoch) / 1000),
           id: date,
         });
     }
@@ -487,7 +505,7 @@ export class AsrsEngine {
     );
   }
   private refill(sku: string, cause: SimulationOrder | null, external = true) {
-    if (this.pool) return;
+    if (this.pool || (this.periodOpening && !this.receiving[sku])) return;
     for (const load of this.bySku.get(sku) ?? []) {
       const crane = this.cranes.find((c) => c.id === load.crane)!;
       if (
@@ -1037,7 +1055,7 @@ export class AsrsEngine {
           cycle.id,
         );
       }
-      const external = refill.external ? missing - fromReceiving : 0;
+      const external = refill.external && !this.periodOpening ? missing - fromReceiving : 0;
       if (external) {
         state.quantity += external;
         this.storage[load.sku] += external;
