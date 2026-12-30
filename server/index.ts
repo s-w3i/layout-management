@@ -320,7 +320,7 @@ const server = createServer(async (req, res) => {
       if (!reslotting)
         return send(res, 404, {
           error:
-            "Prepare the test baseline with scripts/prepare-reslotting.py and restart this server.",
+            "Reslotting baseline missing. Check resources/reslotting or restore the local baseline and restart the server.",
         });
       const system = test[1] === "amr" ? "amr" : "asrs";
       if (req.method === "DELETE" && test[2] === "period") {

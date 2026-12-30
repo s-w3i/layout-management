@@ -6,7 +6,6 @@ import random
 
 from .config import cell_xy, profile_hash, rack_homes,wrap_angle
 from .coordination import Bounds, footprint
-from .station_routing import station_eta
 from .traffic import lane_mask,station_queue,permits,MOVES
 
 
@@ -419,6 +418,8 @@ class TaskManager:
         for row,col in self.all_station_cells-set(self.holding)-{self.entry}:blocked[row][col]=True
         blocked[self.station[0]][self.station[1]]=True
         blocked[self.approach[0]][self.approach[1]]=True
+        # Only the physical station queue needs NumPy. Offline rack replay uses its own routing.
+        from .station_routing import station_eta
         choices=[]
         for robot,job in self.jobs.items():
             if (job.phase!='WAIT_FOR_STATION' and robot!=self.staging_owner) or robot not in states or robot not in self.station_available:continue

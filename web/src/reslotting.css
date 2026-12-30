@@ -223,6 +223,20 @@
   margin-top: 4px;
   max-width: 100%;
 }
+.rs-examples {
+  display: grid;
+  gap: 8px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+.rs-examples > .rs-row {
+  column-gap: 28px;
+}
+.rs-examples a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
 .rs-csv input[type="file"] {
   width: 100%;
   margin-top: 6px;

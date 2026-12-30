@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { fork, type ChildProcess } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Row } from "../../shared/model.js";
@@ -25,6 +25,7 @@ import {
 import {
   applySwaps,
   baseline,
+  baselineDirectory,
   cells,
   file as baselineFile,
   fingerprint,
@@ -251,7 +252,9 @@ export class Reslotting {
   }
   deleteArchive(system: System, id: string) {
     if (this.active.has(system) || this.queue.get(system)?.includes(id))
-      conflict("Wait for the current job to finish before deleting this archive.");
+      conflict(
+        "Wait for the current job to finish before deleting this archive.",
+      );
     // History and other simulations can still reference the same imported CSV.
     const result = this.db
       .prepare("DELETE FROM periods WHERE system=? AND id=?")
@@ -609,18 +612,26 @@ export class Reslotting {
     if (action === "import" && s.stage === "ready") {
       if (s.upload)
         conflict("Remove unprocessed orders before importing another CSV.");
+      // Bundled examples use the same validation and staging as a manual upload.
+      const { name, csv } =
+        body.example === undefined
+          ? body
+          : {
+              csv: this.example(body.example).toString("utf8"),
+              name: "unseen_" + body.example + ".csv",
+            };
       if (
-        typeof body.name !== "string" ||
-        !body.name.toLowerCase().endsWith(".csv") ||
-        body.name.length > 255 ||
-        typeof body.csv !== "string" ||
-        !body.csv.trim() ||
-        Buffer.byteLength(body.csv) > 64 * 1024 * 1024
+        typeof name !== "string" ||
+        !name.toLowerCase().endsWith(".csv") ||
+        name.length > 255 ||
+        typeof csv !== "string" ||
+        !csv.trim() ||
+        Buffer.byteLength(csv) > 64 * 1024 * 1024
       )
         throw new Error("Choose a non-empty CSV up to 64 MB.");
       this.launch(
         s,
-        { ...this.work(s), kind: "import", name: body.name, csv: body.csv },
+        { ...this.work(s), kind: "import", name, csv },
         "Checking CSV orders",
         (upload: Upload, current) => {
           current.upload = upload;
@@ -725,7 +736,8 @@ export class Reslotting {
 
 export function openReslotting(data: string) {
   const root = join(data, "reslotting");
-  return existsSync(join(root, "baseline", "manifest.json"))
-    ? new Reslotting(root)
-    : undefined;
+  if (!existsSync(join(baselineDirectory(root), "manifest.json")))
+    return undefined;
+  mkdirSync(root, { recursive: true });
+  return new Reslotting(root);
 }

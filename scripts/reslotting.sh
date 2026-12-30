@@ -4,25 +4,24 @@ cd "$(dirname "$0")/.."
 if [[ -x .tools/node/bin/node ]]; then
   export PATH="$PWD/.tools/node/bin:$PATH"
 fi
-if [[ -L .data || -L .data/reslotting ]]; then
+export DATA_DIR="${DATA_DIR:-$PWD/.data}"
+if [[ -L "$DATA_DIR" || -L "$DATA_DIR/reslotting" ]]; then
   echo "Use a local .data/reslotting directory for this checkout." >&2
   exit 1
 fi
-# Each checkout owns its test state. A linked trial reads the main checkout's
-# planning database only when preparing its first baseline.
-export DATA_DIR="$PWD/.data"
+# The read-only baseline ships with the app. Each checkout owns its test state.
 default_port=4317
-source_db="$DATA_DIR/app.sqlite"
-if [[ -f .git ]]; then
-  default_port=4328
-  common_dir=$(git rev-parse --path-format=absolute --git-common-dir)
-  source_db="$(dirname "$common_dir")/.data/app.sqlite"
-fi
+if [[ -f .git ]]; then default_port=4328; fi
 export PORT="${RESLOTTING_PORT:-$default_port}"
 node scripts/check-port.mjs
 if [[ ! -d node_modules ]]; then npm ci; fi
 npm run build
-if [[ ! -f "$DATA_DIR/reslotting/baseline/manifest.json" ]]; then
-  python3 scripts/prepare-reslotting.py "${1:-$source_db}"
+# A planning database is only needed for an explicitly requested custom baseline.
+if [[ -n "${1:-}" && ! -f "$DATA_DIR/reslotting/baseline/manifest.json" ]]; then
+  if [[ -e "$DATA_DIR/reslotting/test.sqlite" ]]; then
+    echo "Choose a fresh DATA_DIR for a custom baseline to preserve the existing trial." >&2
+    exit 1
+  fi
+  python3 scripts/prepare-reslotting.py "$1"
 fi
 exec node dist-server/server/index.js

@@ -4,7 +4,9 @@ A web application for warehouse layout planning, inventory management and ASRS s
 
 ## AMR and ASRS reslotting
 
-Open **Warehouse Management → Reslotting** for manual review and optional CSV tests. The [reslotting guide](docs/RESLOTTING.md) covers baseline preparation, approval and validation. With the baseline installed, start the app as usual.
+The `web-based` branch includes both initial layouts and 982,992 historical order lines. After installing the [build prerequisites](#local-setup-prerequisites), run `./scripts/run.sh` from the checkout. Open [AMR](http://127.0.0.1:4317/?reslotting=amr) or [ASRS](http://127.0.0.1:4317/?reslotting=asrs) under **Warehouse Management → Reslotting**. You can generate suggestions immediately without importing a workbook, copying a database or rebuilding the layouts.
+
+To test a month, choose **Open CSV test → Load August 2023 → Mock completion → Review now**. After the decision, load September for a second review. The buttons read the existing files in `resources/data/`. Each system has its own history and reset. See the [reslotting guide](docs/RESLOTTING.md) for full simulations and performance comparisons.
 
 ## Local setup prerequisites
 
@@ -14,6 +16,7 @@ Install these on the machine that will run the application:
 - CMake 3.16 or later.
 - A C++20 compiler, such as GCC 11 or later.
 - Git, Git LFS and internet access for dependency and dataset downloads.
+- Python 3.10 or newer on `PATH` as `python3` for full AMR CSV replay. Manual review, CSV mock completion and ASRS replay use the standard application build.
 
 On Ubuntu/Debian, install the build tools:
 

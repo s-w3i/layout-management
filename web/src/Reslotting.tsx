@@ -572,6 +572,50 @@ function CsvTest({
         <>
           {!batch && (
             <>
+              {s.start <= "2023-09-01" && (
+                <div className="rs-examples">
+                  <strong>Generated test orders</strong>
+                  <p>
+                    Load one month to preview it. History changes only after a
+                    mock or simulation finishes.
+                  </p>
+                  <div className="rs-row">
+                    {[
+                      {
+                        month: "august",
+                        label: "August 2023",
+                        start: "2023-08-01",
+                      },
+                      {
+                        month: "september",
+                        label: "September 2023",
+                        start: "2023-09-01",
+                      },
+                    ]
+                      .filter((example) => s.start <= example.start)
+                      .map(({ month, label }) => (
+                        <div className="rs-row" key={month}>
+                          <button
+                            className="button"
+                            disabled={disabled}
+                            onClick={() => act("import", { example: month })}
+                          >
+                            Load {label}
+                          </button>
+                          <a
+                            href={
+                              base(s.system) + "/example.csv?month=" + month
+                            }
+                            aria-label={"Download " + label + " CSV"}
+                            title={"Download " + label + " CSV"}
+                          >
+                            <Download size={15} aria-hidden="true" /> CSV
+                          </a>
+                        </div>
+                      ))}
+                  </div>
+                </div>
+              )}
               <label>
                 Import test orders
                 <input
@@ -607,16 +651,6 @@ function CsvTest({
                 >
                   Download sample CSV
                 </a>
-                {s.start <= "2023-08-01" && (
-                  <a href={base(s.system) + "/example.csv?month=august"}>
-                    August 2023 example
-                  </a>
-                )}
-                {s.start <= "2023-09-01" && (
-                  <a href={base(s.system) + "/example.csv?month=september"}>
-                    September 2023 example
-                  </a>
-                )}
               </div>
             </>
           )}

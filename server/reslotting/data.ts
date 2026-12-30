@@ -1,4 +1,6 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { gunzipSync } from "node:zlib";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -16,10 +18,34 @@ import { methodLayout } from "../amr-layout.js";
 export const json = (path: string) => JSON.parse(readFileSync(path, "utf8"));
 export const fingerprint = (data: string | Buffer) =>
   createHash("sha256").update(data).digest("hex");
+const bundled = fileURLToPath(
+  new URL("../../../resources/reslotting/", import.meta.url),
+);
+// Keep an existing checkout's pinned inputs together, even if one is missing.
+export function baselineDirectory(root: string) {
+  const local = join(root, "baseline");
+  return existsSync(local) ? local : bundled;
+}
 export const manifest = (root: string) =>
-  json(join(root, "baseline", "manifest.json"));
+  json(join(baselineDirectory(root), "manifest.json"));
 export function file(root: string, name: string) {
-  const data = readFileSync(join(root, "baseline", name));
+  const dir = baselineDirectory(root);
+  let data: Buffer;
+  if (
+    dir === bundled &&
+    (name === "unseen_august.csv" || name === "unseen_september.csv")
+  ) {
+    data = readFileSync(join(dir, "..", "data", name));
+  } else if (
+    dir === bundled &&
+    ["amr.json", "asrs.json", "seen_initial.csv"].includes(name)
+  ) {
+    data = gunzipSync(readFileSync(join(dir, name + ".gz")), {
+      maxOutputLength: 128 * 1024 * 1024,
+    });
+  } else {
+    data = readFileSync(join(dir, name));
+  }
   if (fingerprint(data) !== manifest(root).hashes[name])
     throw new Error("Baseline changed: " + name);
   return data;

@@ -1,0 +1,30 @@
+{
+  "source": "bdd3a595cc4c963a3be3a694610706473e54d4ea76c1ebb397cee996f0ab6576",
+  "rows": 982992,
+  "eligible": 1516,
+  "skus": 1524,
+  "workspaces": {
+    "amr": "aaaf6713-1215-43f4-ac71-3ba7ff7d2482",
+    "asrs": "d27062b7-9d10-4c57-949e-2b6216b7e508"
+  },
+  "timezone": "Asia/Kuala_Lumpur",
+  "months": {
+    "august": {
+      "lines": 144371,
+      "units": 2537577
+    },
+    "september": {
+      "lines": 132839,
+      "units": 2396835
+    }
+  },
+  "hashes": {
+    "amr.json": "b2ac7411f5326ff3489625a79dd74428625250718e73b26749383af413102367",
+    "asrs.json": "55d1f846f047ac7a363a3f811dcedf1b548dc4714dd3e0c15c2972c000688705",
+    "eligibility.json": "327685ab312cca1d3a87c020815eb587222b737e45ab5db4673e5c70d2efad1a",
+    "recipe.json": "c68799b866e224adb117189baf97b8894c46828359e119b3552c0b2167fda0ee",
+    "seen_initial.csv": "fcd42f42c97c34dc6a1bd870483086ce6365e3b050212d101907bbbb92110b61",
+    "unseen_august.csv": "a3d7a33601c89c7cf9435368b4152fa2e6c327058ab36cbea04460630d5a4cb7",
+    "unseen_september.csv": "a24706f0ea5d40b61b921df6432e22abccc0d7e4ec0dbde11fd01da0b8341b7b"
+  }
+}

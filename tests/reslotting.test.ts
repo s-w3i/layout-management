@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  existsSync,
   mkdtempSync,
   writeFileSync,
   readFileSync,
@@ -26,6 +27,8 @@ import {
   baseline,
   csvRange,
   fingerprint,
+  manifest,
+  file,
   initial,
   orders,
 } from "../server/reslotting/data.js";
@@ -36,7 +39,7 @@ import {
 } from "../server/reslotting/imports.js";
 import { setTimeout as wait } from "node:timers/promises";
 import { allocate, history } from "../server/reslotting/planner.js";
-import { Reslotting } from "../server/reslotting/service.js";
+import { openReslotting, Reslotting } from "../server/reslotting/service.js";
 import { AsrsEngine } from "../server/asrs-engine.js";
 import { asrsSettings, type AsrsModel } from "../shared/asrs.js";
 
@@ -113,6 +116,66 @@ function fixture() {
     cleanup: () => rmSync(root, { recursive: true, force: true }),
   };
 }
+
+test("A fresh checkout opens both systems with the packaged history and no user database", (t) => {
+  const data = mkdtempSync(join(tmpdir(), "reslot-bundle-"));
+  t.after(() => rmSync(data, { recursive: true, force: true }));
+  const root = join(data, "reslotting");
+  const service = openReslotting(data)!;
+  try {
+    const m = manifest(root);
+    for (const system of ["amr", "asrs"] as const) {
+      const s = service.report(system);
+      assert.equal(s.history, 982992);
+      assert.equal(s.start, "2023-08-01");
+      assert.equal(s.version, 0);
+      assert.equal(s.stage, "ready");
+      assert.deepEqual(s.completed, []);
+      assert.equal(s.batch, undefined);
+      assert.equal(s.periods.length, 0);
+      const map = service.map(system);
+      assert.equal(new Set(map.cells.map((c) => c.sku)).size, 1516);
+      assert.equal(map.cells.length, system === "amr" ? 3883 : 3317);
+    }
+    assert.equal(
+      fingerprint(Buffer.concat([...service.export("amr")])),
+      m.hashes["seen_initial.csv"],
+    );
+    for (const month of ["august", "september"]) {
+      const name = "unseen_" + month + ".csv";
+      assert.deepEqual(
+        service.example(month),
+        readFileSync(join("resources", "data", name)),
+      );
+    }
+    assert.throws(() => service.example("../data"), /Unknown sample/);
+    assert.equal(existsSync(join(data, "app.sqlite")), false);
+    assert.equal(existsSync(join(root, "baseline")), false);
+    assert.equal(existsSync(join(root, "imports")), false);
+  } finally {
+    service.close();
+  }
+});
+
+test("A local baseline takes precedence and never mixes in bundled files", (t) => {
+  const f = fixture();
+  t.after(f.cleanup);
+  const service = new Reslotting(f.root);
+  try {
+    assert.equal(service.report("amr").history, 1);
+    assert.equal(service.report("asrs").history, 1);
+    assert.deepEqual(
+      service.example("august"),
+      readFileSync(join(f.dir, "unseen_august.csv")),
+    );
+    rmSync(join(f.dir, "unseen_september.csv"));
+    assert.throws(() => service.example("september"), /ENOENT/);
+    writeFileSync(join(f.dir, "amr.json"), "corrupt");
+    assert.throws(() => file(f.root, "amr.json"), /Baseline changed/);
+  } finally {
+    service.close();
+  }
+});
 
 test("Calendar boundaries and lookbacks continue past example dates", () => {
   assert.equal(nextDate("2023-08-01", "monthly"), "2023-09-01");

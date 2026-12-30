@@ -1,20 +1,29 @@
 # AMR and ASRS reslotting
 
-## Run the trial
+## Start from a clean clone
 
-Open **Warehouse Management → Reslotting** in the running app. The main checkout serves [AMR](http://127.0.0.1:4317/?reslotting=amr) and [ASRS](http://127.0.0.1:4317/?reslotting=asrs) on port 4317 by default. Once the baseline is installed, the normal launcher (`./scripts/run.sh`) includes reslotting. Test stock, history and layout changes stay in `.data/reslotting/` and never publish a release or send commands to equipment.
-
-For first-time preparation, stop the app and run the following from the checkout root. Preparation requires a checkpointed planning database with the matching order dataset and saved layouts described below. An optional first argument supplies a different source database.
+Install the [application prerequisites](../README.md#local-setup-prerequisites). The repository includes the initial AMR and ASRS layouts, stock and seven months of completed orders. No previous workspace, database, workbook import or layout generation is required.
 
 ```bash
-./scripts/reslotting.sh
+git clone --branch web-based --single-branch https://github.com/s-w3i/layout-management.git
+cd layout-management
+./scripts/run.sh
 ```
 
-The launcher reuses an existing baseline. In a linked worktree it defaults to port 4328 and reads the main checkout’s planning database only for initial preparation. Each checkout has its own test database, CSV imports and archive. Set `RESLOTTING_PORT` to override the port.
+The launcher installs missing dependencies and builds the app. A normal `npm run build` followed by `npm start` also works after `npm ci`. Open **Warehouse Management → Reslotting** or go directly to [AMR](http://127.0.0.1:4317/?reslotting=amr) or [ASRS](http://127.0.0.1:4317/?reslotting=asrs). Test changes do not publish a warehouse release or send device commands.
+
+### Try two monthly reviews
+
+1. Choose a system and leave **Review schedule** on **Monthly**. The initial layout is v0 with 982,992 lines through 31 July 2023.
+2. Click **Open CSV test → Load August 2023**. Check the preview of 144,371 pending lines. Loading leaves the current history and inventory untouched.
+3. Click **Mock completion**. History reaches 1,127,363 lines. Select **Review now** and inspect the suggested changes before approving or rejecting them. **Skip this round** keeps the layout.
+4. Choose **Load September 2023 → Mock completion**. History reaches 1,260,202 lines. Review the second proposal. Switch systems to repeat the trial independently.
+
+For performance measurements, use **Start CSV simulation** in place of **Mock completion** after loading a month. Full AMR replay requires `python3` 3.10 or newer and uses only the standard library. The separate 3D robot simulator has its own dependencies.
 
 ## Generate a proposal manually
 
-1. Select **AMR** or **ASRS**. Check **Seen through**, the history count and the active layout version. The two systems keep independent test histories. This worktree starts with 982,992 real order lines through 31 July 2023.
+1. Select **AMR** or **ASRS**. Check **Seen through**, the history count and the active layout version. The two systems keep independent test histories. Each trial starts with 982,992 real order lines through 31 July 2023.
 2. Set **Review schedule** in **Order history**. The selection is saved immediately while the system is idle. Weekly uses the last seven days, monthly the last month and quarterly the last three months. **Latest history** shows the exact dates through the last completed day. For example, the initial monthly review uses 1–31 July.
 3. Click **Generate suggestions**. The preview uses only completed history. It ignores files waiting for a test, archived attempts and future orders. During a running simulation the preview is advisory and refreshes at period close.
 4. Compare **Current**, **Proposed** and **Changes**. Orange outlines identify changed racks. Search a SKU to see its positions or select an exchange to inspect both racks. Quantities are in EA.
@@ -28,7 +37,7 @@ Set both time fields above zero to use the time budget again. The maximum number
 
 ## Test with a CSV
 
-Click **Open CSV test** and select **Import test orders**. You can download a sample with valid dates, choose a generated example or supply your own UTF-8 CSV up to 64 MB. Include the following three columns.
+Click **Open CSV test** to load a built-in month or use **Import test orders** for your own UTF-8 CSV up to 64 MB. The CSV links beside the buttons download the same example files. Include the following three columns.
 
 ```csv
 date,sku,quantity_ea
@@ -42,7 +51,7 @@ Use dates after **Seen through**, SKUs assigned in the selected layout and posit
 - **Start CSV simulation** pauses before running the displayed period. **Skip this round** uses the current layout. **Review now** holds the orders until you approve or reject the proposal. After that decision the selected period runs with the corresponding layout. The simulator adds the orders to history after completing all returns and refills. A remaining period waits for another decision. A browser refresh preserves the review. An interrupted simulation can restart at its saved opening.
 - **Compare performance** is available on demand for completed simulations. It replays the previous layout with the same opening quantities, equipment state, orders and supply. **Inspect approved changes** shows the before and after positions. **Download run JSON** includes inventory snapshots, the proposal, activity and SKU balances.
 
-CSV periods start at the earliest pending date. Weekly covers up to seven days, monthly stops at the next calendar month and quarterly stops at the next calendar quarter. The date advances only through the last processed order date. There is no fixed test end date. August and September 2023 are optional example downloads. Import each file explicitly to reproduce the development trial below.
+CSV periods start at the earliest pending date. Weekly covers up to seven days, monthly stops at the next calendar month and quarterly stops at the next calendar quarter. The date advances only through the last processed order date. There is no fixed test end date. The two supplied months are optional. The app processes each only after you select a test action.
 
 Use **Data & inventory → Reslotting test history → Export seen CSV** to download the completed history with source labels. **Reset test environment** restores the selected system. **Reset both systems** restores both initial layouts, stock, supply, initial history and monthly schedules. Reset stops active test jobs, clears pending files and reviews, and retains completed simulation results in the archive.
 
@@ -52,15 +61,17 @@ Expand **Simulation results and archive**. Beside **Download run JSON**, choose 
 
 ## Where data comes from
 
-The baseline lives in `.data/reslotting/baseline/`. It is ignored by Git. The preparation script verifies the SHA-256 of the bundled workbook against the original imported order ledger. It opens the checkpointed source SQLite database read-only. It reads the saved AMR 326 and ASRS planning settings and item measurements, reconstructs daily demand and store baskets, then calls the native analyze, stock, generate and validate commands. The ASRS layout has three attribute groups and four physical storage levels. The AMR layout has three physical levels. Each uses its own saved stock settings.
+A new installation reads compressed files directly from `resources/reslotting/` and verifies their uncompressed contents against the included manifest. The two example CSVs stay in their original location. The planner sees only completed history. Test state, uploaded orders and saved results live under `.data/reslotting/`, or under `reslotting/` in a custom `DATA_DIR`.
 
-| File | Contents |
+| Repository file | Contents |
 |---|---|
-| `seen_initial.csv` | Real orders from 3 January through 31 July 2023, including 77 zero quantities |
-| `unseen_august.csv` | 144,371 generated lines and 2,537,577 EA |
-| `unseen_september.csv` | 132,839 generated lines and 2,396,835 EA |
-| `amr.json`, `asrs.json` | Validated layouts, planning inputs, stock targets and geometry |
-| `manifest.json`, `recipe.json`, `eligibility.json` | Checksums, sampling dates, controlled shifts, common SKUs and exclusions |
+| `resources/reslotting/seen_initial.csv.gz` | Real orders from 3 January through 31 July 2023, including 77 zero quantities |
+| `resources/reslotting/amr.json.gz`, `asrs.json.gz` | Validated layouts, planning inputs, stock targets and geometry |
+| `resources/reslotting/manifest.json`, `recipe.json`, `eligibility.json` | Checksums, sampling dates, controlled shifts, common SKUs and exclusions |
+| `resources/data/unseen_august.csv` | 144,371 generated lines and 2,537,577 EA |
+| `resources/data/unseen_september.csv` | 132,839 generated lines and 2,396,835 EA |
+
+Existing installations with a local `.data/reslotting/baseline/` continue using that complete snapshot for their saved trials. To try the bundled version separately, use a fresh `DATA_DIR` and a free port. The optional `./scripts/reslotting.sh` launcher defaults to port 4317 in the main checkout or 4328 in a linked worktree, with an override via `RESLOTTING_PORT`.
 
 Both regenerated layouts assign 1,516 of 1,524 SKUs. The eight exclusions remain in real history. The generator samples complete matching weekdays, including days with no orders. Seed 20230801 selects 150 products for increases and 150 for decreases. Eligible lines in those groups have a 60% duplication probability or a 45% omission probability, respectively. It preserves quantities, store, units, conversion and time of day. The same shifts apply across both test months. These synthetic stress tests cannot establish how future customer demand will change.
 
@@ -100,15 +111,19 @@ The fixed-position ASRS engine releases daily store batches. Its trial reserve s
 
 ## Reproduce the validation
 
-The preparation step requires Python 3.10 or newer, the repository build prerequisites, the workbook and the saved planning database. The normal launcher reuses the frozen baseline. To rebuild independently, use a new data directory, build the native engine and run the following commands from the worktree.
+Run these commands from the project root after installing dependencies. The acceptance runner uses a disposable trial with its own database. It checks manual and scheduled reviews, mock completion, both sample months, equipment replays, comparisons, export, reset and restart.
 
 ```bash
-export PATH="$PWD/.tools/node/bin:$PATH"
 npm test
-(cd amr-simulation && python3 -m unittest warehouse.test_method1a warehouse.test_utilization)
-export DATA_DIR="$(mktemp -d "$PWD/.data/rebuild-XXXXXXXX")"
-python3 scripts/prepare-reslotting.py "$PWD/.data/app.sqlite"
-node scripts/check-reslotting.mjs
+DATA_DIR="$(mktemp -d)" node scripts/check-reslotting.mjs
 ```
 
-The acceptance script copies the baseline into a new validation directory. It checks split orders, refills, manual approval with a staged CSV, mock completion, restart, cancellation, stale and repeated requests, two explicitly imported example periods per system, comparisons, export counts and reset. It prints the results path. No simulation from this script changes the interactive test.
+### Optional maintainer rebuild
+
+Only maintainers replacing the bundled data need the original checkpointed planning database. The preparation script checks the source workbook against the order ledger and reads the two saved workspace IDs specified in `scripts/prepare-reslotting.py`. It runs the native analysis, stock calculation, generation and validation steps. The packaging script verifies the monthly CSVs already in `resources/data/` and writes only the initial inputs and metadata. Keep active test databases, imports and archives out of Git.
+
+```bash
+work="$(mktemp -d)"
+DATA_DIR="$work" python3 scripts/prepare-reslotting.py /path/to/checkpointed/app.sqlite
+python3 scripts/package-reslotting.py "$work/reslotting/baseline"
+```

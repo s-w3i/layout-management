@@ -1,5 +1,5 @@
 // Run headless acceptance in a fresh disposable database. Keep outputs for inspection.
-import { cpSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -14,8 +14,9 @@ import { Reslotting } from "../dist-server/server/reslotting/service.js";
 
 const base = join(process.env.DATA_DIR || ".data", "reslotting");
 const root = join(base, "validation-" + Date.now());
-mkdirSync(root);
-cpSync(join(base, "baseline"), join(root, "baseline"), { recursive: true });
+mkdirSync(root, { recursive: true });
+if (existsSync(join(base, "baseline")))
+  cpSync(join(base, "baseline"), join(root, "baseline"), { recursive: true });
 console.log("Isolated trial", root);
 let service = new Reslotting(root);
 const systems = ["amr", "asrs"];
@@ -80,8 +81,12 @@ async function upload(sys, name, csv) {
   assert.ok(staged.batch);
 }
 async function selectMonth(sys, month) {
-  const name = "unseen_" + month + ".csv";
-  await upload(sys, name, readFileSync(join(root, "baseline", name), "utf8"));
+  const prior = get(sys);
+  post(sys, "import", { example: month });
+  const staged = await idle(sys);
+  assert.equal(staged.history, prior.history);
+  assert.equal(staged.batch.name, "unseen_" + month + ".csv");
+  assert.equal(staged.batch.rows, manifest(root).months[month].lines);
   post(sys, "start", { frequency: "monthly" });
 }
 for (const sys of systems) {
